@@ -1,5 +1,6 @@
 """paxa-poopeyasr (Thai + English streaming ASR). Model weights: CC BY-SA, gated."""
 from ..config import EngineConfig
+from .base import set_threads
 
 
 class _Stream:
@@ -20,6 +21,8 @@ class PoopeyStt:
 
     def __init__(self, cfg: EngineConfig):
         import poopeyasr
+
+        set_threads(cfg.options)
 
         self.model = cfg.model
         self._asr = poopeyasr.load(cfg.model, weights=cfg.options.get("weights", "fp32"), device=cfg.device)

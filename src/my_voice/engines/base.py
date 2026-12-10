@@ -8,6 +8,15 @@ import numpy as np
 SAMPLE_RATE_IN = 16000
 
 
+def set_threads(options: dict):
+    """`options.threads` limits torch's CPU threads (process-wide, so for both engines). On a
+    shared or small host fewer threads than cores is much faster than torch's default."""
+    if "threads" in options:
+        import torch
+
+        torch.set_num_threads(int(options["threads"]))
+
+
 @dataclass(frozen=True)
 class Voice:
     id: str

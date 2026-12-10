@@ -2,7 +2,7 @@
 import numpy as np
 
 from ..config import EngineConfig
-from .base import Voice
+from .base import Voice, set_threads
 
 
 class WayuTts:
@@ -10,6 +10,8 @@ class WayuTts:
 
     def __init__(self, cfg: EngineConfig):
         from wayu_tts import ThaiTTS
+
+        set_threads(cfg.options)
 
         self.model = cfg.model
         self._tts = ThaiTTS.from_pretrained(cfg.model, device=cfg.device)

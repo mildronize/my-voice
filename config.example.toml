@@ -1,0 +1,48 @@
+# my-voice.toml. Pass it with: my-voice --config my-voice.toml
+# Every secret is a path to a file with mode 0600; no secret is written here.
+
+[server]
+# One or more listeners. Add tls_cert / tls_key to any of them. Browsers only give a page the
+# microphone over HTTPS (or on localhost), and an HTTPS page cannot call a plain-HTTP server.
+listen = [ { host = "127.0.0.1", port = 8765 } ]
+# Pages that may embed the widget. Also the WebSocket Origin allowlist. "*" is refused.
+cors_origins = ["https://console.example"]
+data_dir = "~/.local/share/my-voice"
+
+[stt]
+engine = "poopeyasr"            # or "fake" (no model, for tests)
+model = "~/.local/share/my-voice/models/stt"   # local folder or Hugging Face id (gated)
+device = "cpu"                  # cpu | cuda
+# threads limits torch for BOTH engines. On a small or shared host, 2 was much faster than
+# torch's default of one per core.
+options = { weights = "fp32", threads = 2 }
+
+[tts]
+engine = "wayu"                 # or "fake"
+model = "~/.local/share/my-voice/models/tts"   # local folder or wayu-ai/wayu-paxa-tts-edge
+device = "cpu"
+default_voice = "f_elderly_low"
+options = {}
+
+[retention]
+sent_days = 7                   # a sent draft is deleted this long after sending
+unsent_days = 2                 # an unsent draft, this long after its last change
+
+[driver.claude-code]
+model = "sonnet"                # optional; omit for the CLI's default
+
+# One block per consumer (a host application's backend).
+[[consumers]]
+name = "typ-fleet"
+api_key_file = "/etc/my-voice/typ-fleet.key"
+# Without a manifest the consumer has dictate and talk-through only.
+manifest = "/etc/my-voice/typ-fleet.toml"
+
+# The manifest file:
+#
+#   name = "typ-fleet"
+#   contract = "1"
+#   webhook_secret_file = "/etc/my-voice/typ-fleet.hook"
+#   [mcp]
+#   command = ["fleet", "plugin", "voice", "--config", "/etc/my-voice/voice-plugin.toml"]
+#   env = {}
