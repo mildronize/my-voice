@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "my-voice"
+version = "0.1.0"
+description = "Embeddable voice-to-draft service and widget"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.34",
+  "websockets>=14",
+  "mcp>=1.12",
+  "numpy>=2",
+]
+
+[project.optional-dependencies]
+# Real speech engines. The model weights keep their own licences (see README).
+speech = [
+  "torch>=2.5",
+  "paxa-poopeyasr>=0.3",
+  "wayu-tts @ git+https://github.com/wayu-research/wayu-tts-inference@07ab898d516649313926f0b843b809a962f993ad",
+  "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+  "scikit-learn>=1.6",
+  "soundfile>=0.12",
+]
+
+[project.scripts]
+my-voice = "my_voice.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.28"]
+
+[tool.uv]
+# tltk (through wayu-tts) pins scikit-learn~=1.2, which does not work with numpy 2.
+override-dependencies = ["scikit-learn>=1.6"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build]
+artifacts = ["src/my_voice/static/*.js"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/my_voice"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

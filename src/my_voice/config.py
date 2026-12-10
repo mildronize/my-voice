@@ -1,0 +1,88 @@
+"""my-voice.toml. Everything is read and checked once, at startup."""
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .auth import read_secret
+from .plugins.manifest import Manifest, load_manifest
+
+
+@dataclass(frozen=True)
+class Listener:
+    host: str = "127.0.0.1"
+    port: int = 8765
+    tls_cert: str | None = None
+    tls_key: str | None = None
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    engine: str
+    model: str
+    device: str = "cpu"
+    options: dict = field(default_factory=dict)
+    default_voice: str | None = None
+
+
+@dataclass(frozen=True)
+class Retention:
+    sent_days: float = 7
+    unsent_days: float = 2
+
+
+@dataclass(frozen=True)
+class Consumer:
+    name: str
+    api_key: str = field(repr=False)
+    manifest: Manifest | None = None
+
+
+@dataclass(frozen=True)
+class Config:
+    listen: list[Listener]
+    cors_origins: list[str]
+    data_dir: Path
+    stt: EngineConfig
+    tts: EngineConfig
+    retention: Retention
+    consumers: dict[str, Consumer]
+    claude_model: str | None = None
+
+
+def _engine(data: dict, section: str) -> EngineConfig:
+    d = data.get(section)
+    if not d or "engine" not in d or "model" not in d:
+        raise ValueError(f"[{section}] needs engine and model")
+    model = d["model"]
+    if model.startswith("~"):
+        model = str(Path(model).expanduser())
+    return EngineConfig(engine=d["engine"], model=model, device=d.get("device", "cpu"),
+                        options=d.get("options", {}), default_voice=d.get("default_voice"))
+
+
+def load_config(path: str | Path) -> Config:
+    data = tomllib.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    server = data.get("server", {})
+    consumers: dict[str, Consumer] = {}
+    for c in data.get("consumers", []):
+        name = c["name"]
+        if name in consumers:
+            raise ValueError(f"consumer {name!r} is listed twice")
+        key = read_secret(c["api_key_file"])
+        if any(key == other.api_key for other in consumers.values()):
+            raise ValueError(f"consumer {name!r} shares its API key with another consumer")
+        manifest = load_manifest(c["manifest"], name) if c.get("manifest") else None
+        consumers[name] = Consumer(name=name, api_key=key, manifest=manifest)
+    retention = Retention(**data.get("retention", {}))
+    if retention.sent_days <= 0 or retention.unsent_days <= 0:
+        raise ValueError("[retention] days must be positive")
+    origins = server.get("cors_origins", [])
+    if "*" in origins:
+        raise ValueError("[server] cors_origins must list real origins, not '*'")
+    return Config(
+        listen=[Listener(**x) for x in server.get("listen", [{}])],
+        cors_origins=[o.rstrip("/") for o in origins],
+        data_dir=Path(server.get("data_dir", "~/.local/share/my-voice")).expanduser(),
+        stt=_engine(data, "stt"), tts=_engine(data, "tts"), retention=retention, consumers=consumers,
+        claude_model=data.get("driver", {}).get("claude-code", {}).get("model"),
+    )
