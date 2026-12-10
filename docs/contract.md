@@ -237,3 +237,13 @@ Behaviour:
   `profile_used`, with no tools (design section 3: talk-through uses no plugin tools). `dictate` calls no plugin tool.
 - `final` consumes the draft: the next utterance starts a new one. It is not "sent", so the unsent retention applies.
 - A reply that arrives while the session is in `dictate` is stored and pushed with `spoken: null` (no LLM, no TTS).
+
+## 10. As built on the typ-fleet side (VCE-1), where it differs from section 8
+
+- With auth on, the `fleet ui` voice routes also require the token's `client_id` to be
+  `TYP_AUTH_CONSOLE_CLIENT_ID` (403 otherwise).
+- The Stop hook shipd installs posts to its own route, `/v1/crew/{name}/voice-stop`:
+  loopback only, and with auth on the caller must be that crew's process.
+- The console sets no `mode` attribute on the widget; the user picks the mode in the widget.
+- `getToken()` in the console returns `{token, session_id}`.
+- A profile that exists but is not `claude-code` also falls back to `default_profile`.
