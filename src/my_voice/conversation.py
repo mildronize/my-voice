@@ -17,7 +17,7 @@ import numpy as np
 from . import prompt, retention
 from .auth import TOKEN_TTL, mint_token, token_hash
 from .config import Config, Consumer
-from .drivers.claude_code import ClaudeProcess, DriverError
+from .drivers.claude_code import ClaudeProcess, DriverError, DriverExited
 from .engines import load_stt, load_tts
 from .plugins.mcp_client import Context, Plugin, PluginError
 from .store import SESSION_PUBLIC, Store
@@ -316,9 +316,10 @@ class Core:
 
         try:
             result = await agent.process.ask(content, heard)
-        except DriverError:
+        except DriverError as e:
             await self._close_agent(sid)
-            if not (agent.process.resumed and agent.process.turns == 0 and not said):
+            if not (isinstance(e, DriverExited) and agent.process.resumed and agent.process.turns == 0
+                    and not said):
                 raise
             # The old conversation cannot be resumed (purged, other account): start a new one.
             self.store.update_session(sid, agent_session_id=None, agent_started=0)

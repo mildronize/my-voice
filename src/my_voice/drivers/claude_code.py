@@ -17,6 +17,10 @@ class DriverError(Exception):
     pass
 
 
+class DriverExited(DriverError):
+    """The process ended without answering, as it does when it cannot resume a conversation."""
+
+
 def tool_args(tools: dict | None, state_dir: Path) -> list[str]:
     """Flags for the plugin's tool grant. Built-in tools stay off unless `allowed_tools` names them."""
     tools = tools or {}
@@ -110,7 +114,7 @@ class ClaudeProcess:
                 return str(d.get("result", ""))
         await self.proc.wait()
         await self._drain
-        raise DriverError(f"claude exited ({self.proc.returncode}): "
+        raise DriverExited(f"claude exited ({self.proc.returncode}): "
                           f"{self._stderr.decode(errors='replace').strip()[-300:]}")
 
     async def close(self):

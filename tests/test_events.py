@@ -46,7 +46,8 @@ def test_bad_signature_skew_and_unknown_consumer_are_refused(client, connect):
     sid, token, _ = new_session(client)
     with connect(sid, token) as v:
         ref = send_one(v)
-        now = client.app.state.core.clock()
+        now = int(client.app.state.core.clock())
+        client.app.state.core.clock = lambda: now      # exact boundary, however slow the host
         assert post_event(client, reply(ref), secret="wrong").status_code == 401
         assert post_event(client, reply(ref), signature="sha256=00").status_code == 401
         assert post_event(client, reply(ref), ts=now - 301).status_code == 401
@@ -56,7 +57,7 @@ def test_bad_signature_skew_and_unknown_consumer_are_refused(client, connect):
         assert client.post("/v1/events", content=b"{}").status_code == 401
         d = client.get(f"/v1/sessions/{sid}", headers=bearer(token)).json()
         assert d["session"]["state"] == "awaiting_reply"
-        assert post_event(client, reply(ref), ts=now - 290).status_code == 200
+        assert post_event(client, reply(ref), ts=now - 300).status_code == 200
 
 
 def test_unknown_ref_is_404(client):
@@ -134,7 +135,7 @@ def test_reply_with_nobody_connected_is_kept(client, connect):
         ref = send_one(v)
     assert post_event(client, reply(ref)).status_code == 200
     import time
-    for _ in range(100):
+    for _ in range(1200):
         turns = client.get(f"/v1/sessions/{sid}", headers=bearer(token)).json()["turns"]
         if turns[-1]["kind"] == "reply_spoken":
             break

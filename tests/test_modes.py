@@ -182,3 +182,15 @@ def test_events_arrive_while_the_next_utterance_waits(client, connect, world):
         r = client.post(f"/v1/sessions/{sid}/send", headers=bearer(token))
     assert r.status_code == 200 and r.json()["draft_version"] == 2
     assert world.calls("deliver")[0]["args"]["text"] == "first slow:1:x"
+
+
+def test_an_api_error_after_a_restart_keeps_the_conversation(client, connect, world):
+    sid, token, _ = new_session(client, mode="converse")
+    with connect(sid, token) as v:
+        v.say_utterance("one")
+        v.ws.send_json({"type": "set_mode", "mode": "talk-through"})  # forces a restart with --resume
+        v.until("state")
+        assert "overloaded" in of(v.say_utterance("overloaded"), "error")[0]["message"]
+        v.say_utterance("two")
+    argvs = [s["argv"] for s in world.claude("start")]
+    assert len(argvs) == 3 and all("--resume" in a for a in argvs[1:])

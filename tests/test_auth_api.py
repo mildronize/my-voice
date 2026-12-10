@@ -37,12 +37,13 @@ def test_token_is_bound_to_its_session(client):
 
 
 def test_token_expires_after_15_minutes(client, app):
+    now = int(app.state.core.clock())
+    app.state.core.clock = lambda: now
     sid, token, data = new_session(client, mode="dictate")
-    now = app.state.core.clock()
-    assert 890 <= data["expires_at"] - now <= 901
-    app.state.core.clock = lambda: now + 890
+    assert data["expires_at"] == now + 900
+    app.state.core.clock = lambda: now + 899
     assert client.get(f"/v1/sessions/{sid}", headers=bearer(token)).status_code == 200
-    app.state.core.clock = lambda: now + 901
+    app.state.core.clock = lambda: now + 900
     assert client.get(f"/v1/sessions/{sid}", headers=bearer(token)).status_code == 401
     with client.websocket_connect(f"/v1/sessions/{sid}/stream", headers={"origin": ORIGIN}) as ws:
         ws.send_json({"type": "auth", "token": token})

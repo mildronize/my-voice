@@ -55,6 +55,9 @@ def main():
         log("turn", payload=payload)
         if payload.get("text") == "crash":
             return 2
+        if payload.get("text") == "overloaded":
+            out({"type": "result", "subtype": "success", "is_error": True, "result": "API Error: overloaded"})
+            continue
         reply = answer(payload)
         text = reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
         out({"type": "system", "subtype": "init", "session_id": str(uuid.uuid4())})
