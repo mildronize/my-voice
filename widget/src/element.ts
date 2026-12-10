@@ -29,7 +29,8 @@ export class MyVoiceWidget extends HTMLElement {
   private heard = false; // ...and its user_final has arrived
   private hushed = false; // the user interrupted: drop audio of the old turn
   private queued = false;
-  private settings: Settings = {};
+  private settings: Settings = {}; // what the user chose in this browser
+  private stored: Settings = {}; // what the session has, possibly chosen in another one
   private picked: string | null = null; // the mode the user chose here, over the attribute
   private micGeneration = 0;
 
@@ -130,6 +131,7 @@ export class MyVoiceWidget extends HTMLElement {
     switch (m.type) {
       case "ready": {
         this.showMode(m.session.mode);
+        this.stored = m.session.voice_settings ?? {};
         this.text(".draft", m.draft?.text ?? "");
         this.el(".log").replaceChildren();
         for (const t of m.turns ?? []) this.history(t);
@@ -258,9 +260,10 @@ export class MyVoiceWidget extends HTMLElement {
       const v = await this.client!.rest("GET", "/v1/voices");
       const select = this.el<HTMLSelectElement>(".voice");
       select.replaceChildren(...v.voices.map((x: any) => new Option(x.label, x.id)));
-      const saved = this.settings.voice;
-      select.value = v.voices.some((x: any) => x.id === saved) ? saved! : v.default;
-      this.el<HTMLInputElement>(".tts").checked = this.settings.tts_enabled ?? true;
+      const shown = { ...this.stored, ...this.settings };
+      select.value = v.voices.some((x: any) => x.id === shown.voice) ? shown.voice! : v.default;
+      this.el<HTMLInputElement>(".speed").value = String(shown.speed ?? 1);
+      this.el<HTMLInputElement>(".tts").checked = shown.tts_enabled ?? true;
     } catch (e) {
       this.fail((e as Error).message);
     }

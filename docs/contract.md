@@ -118,7 +118,8 @@ Client -> server (JSON text unless noted):
 `set_mode {mode}`; `set_voice {voice?, speed?, tts_enabled?}`.
 
 Server -> client:
-- `ready {session, draft, turns}`
+- `ready {session, draft, turns}`; `session.voice_settings` holds the stored `voice`, `speed` and `tts_enabled`
+  (only those that were set), so a browser with no settings of its own shows what the session will do
 - `partial {text}` live STT; `user_final {text}`
 - `draft {version, text}`
 - `say {text, kind: "voice"|"reply"|"notice"}` then, if TTS is on, `audio {kind, wav_b64, sample_rate}`

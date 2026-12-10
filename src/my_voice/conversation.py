@@ -151,7 +151,10 @@ class Core:
 
     @staticmethod
     def public(session: dict) -> dict:
-        return {k: session[k] for k in SESSION_PUBLIC}
+        # voice_settings also records the TTS engine and model path, which stay private
+        stored = session["voice_settings"]
+        return {k: session[k] for k in SESSION_PUBLIC} | {
+            "voice_settings": {k: stored[k] for k in ("voice", "speed", "tts_enabled") if k in stored}}
 
     def draft(self, sid) -> dict | None:
         d = self.store.current_draft(sid)

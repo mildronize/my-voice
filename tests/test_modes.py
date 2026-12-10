@@ -118,6 +118,16 @@ def test_claude_crash_reports_error_and_recovers(client, connect, world):
     assert "--session-id" in starts[0]["argv"] and "--resume" in starts[1]["argv"]
 
 
+def test_ready_reports_the_stored_voice_settings(client, connect):
+    sid, token, _ = new_session(client, mode="talk-through")
+    with connect(sid, token) as v:
+        assert v.ready["session"]["voice_settings"] == {}
+        v.ws.send_json({"type": "set_voice", "speed": 0.8, "tts_enabled": False})
+        v.say_utterance("hello")
+    with connect(sid, token) as v:
+        assert v.ready["session"]["voice_settings"] == {"speed": 0.8, "tts_enabled": False}
+
+
 def test_set_voice_can_turn_tts_off(client, connect):
     sid, token, _ = new_session(client, mode="talk-through")
     with connect(sid, token) as v:

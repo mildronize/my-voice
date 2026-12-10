@@ -184,6 +184,34 @@ describe("<my-voice-widget>", () => {
     expect(ws.sent.at(-1)).toMatchObject({ type: "set_voice", voice: "b" });
   });
 
+  it("shows the session's stored voice settings in a browser that has none of its own", async () => {
+    const w = mount();
+    const ws = FakeSocket.all[0];
+    ws.open();
+    ws.push({ type: "ready", draft: null, turns: [],
+              session: { ...session, voice_settings: { voice: "b", speed: 0.8, tts_enabled: false } } });
+    await tick(); await tick();
+    expect(($(w, ".tts") as HTMLInputElement).checked).toBe(false);
+    expect(($(w, ".voice") as HTMLSelectElement).value).toBe("b");
+    expect(($(w, ".speed") as HTMLInputElement).value).toBe("0.8");
+    // showing them is not choosing them: nothing is saved or sent back
+    expect(localStorage.length).toBe(0);
+    expect(ws.sent.some((m) => m.type === "set_voice")).toBe(false);
+  });
+
+  it("keeps this browser's own voice settings over the session's", async () => {
+    localStorage.setItem("my-voice-settings", JSON.stringify({ voice: "a", speed: 1.2, tts_enabled: true }));
+    const w = mount();
+    const ws = FakeSocket.all[0];
+    ws.open();
+    ws.push({ type: "ready", draft: null, turns: [],
+              session: { ...session, voice_settings: { voice: "b", speed: 0.8, tts_enabled: false } } });
+    await tick(); await tick();
+    expect(($(w, ".tts") as HTMLInputElement).checked).toBe(true);
+    expect(($(w, ".voice") as HTMLSelectElement).value).toBe("a");
+    expect(($(w, ".speed") as HTMLInputElement).value).toBe("1.2");
+  });
+
   it("streams the mic, stops listening while the AI thinks, and resumes", async () => {
     let onFrame!: (f: Float32Array) => void;
     const played: string[] = [];
