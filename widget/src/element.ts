@@ -27,7 +27,7 @@ export class MyVoiceWidget extends HTMLElement {
   private mode = "dictate";
   private waiting = false; // an utterance was sent and its turn has not ended
   private heard = false; // ...and its user_final has arrived
-  private hushed = false; // the user interrupted: drop audio of the old turn
+  private hushed = false; // the user is talking (or barged in) and their user_final has not come yet
   private heardIds = new Set<string>(); // texts with a chunk received since the last interruption
   private interrupted = new Set<string>(); // texts cut off by the user: their later chunks are dropped
   private queued = false;
@@ -207,9 +207,11 @@ export class MyVoiceWidget extends HTMLElement {
     }
   }
 
+  /** While the user talks, only the texts they interrupted are dropped; a new one is held by the
+   * player until they finish. Audio with no id (an older server) cannot tell, so it is dropped. */
   private dropAudio(m: { id?: string }): boolean {
     if (!this.el<HTMLInputElement>(".tts").checked) return true;
-    if (m.id && this.interrupted.has(m.id)) return true;
+    if (m.id) return this.interrupted.has(m.id);
     return this.hushed;
   }
 

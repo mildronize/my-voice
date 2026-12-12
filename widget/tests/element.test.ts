@@ -252,6 +252,7 @@ describe("speech in chunks", () => {
   // A player that holds like the real one: queued while held, played on release, dropped on stop.
   let played: string[];
   let onFrame: (f: Float32Array) => void;
+  const speech = () => new Float32Array(1600).fill(0.05);
   const loud = () => new Float32Array(1600).fill(0.3);
   const quiet = () => new Float32Array(1600);
   const chunk = (id: string, seq: number, last = false) =>
@@ -311,5 +312,27 @@ describe("speech in chunks", () => {
     ws.push(chunk("a", 2, true));
     ws.push(chunk("b", 0));
     expect(played).toEqual(["a0", "b0"]);
+  });
+
+  it("keeps a new text that arrives while the user is talking, and plays it when they finish", async () => {
+    const { ws } = await handsfree();
+    onFrame(speech()); onFrame(speech());                     // the user starts talking, nothing playing
+    expect(ws.sent.some((m) => m.type === "utterance_start")).toBe(true);
+    ws.push({ type: "speech", id: "r", kind: "reply", total: 1, ref: "mv-1" });
+    ws.push({ ...chunk("r", 0, true), kind: "reply", ref: "mv-1" });   // a crew reply, made before they spoke
+    expect(played).toEqual([]);                               // held while they talk
+    for (let i = 0; i < 11; i++) onFrame(quiet());
+    expect(played).toEqual(["r0"]);
+  });
+
+  it("while the user barges in, drops the interrupted text but keeps a new one", async () => {
+    const { ws } = await handsfree();
+    ws.push(chunk("a", 0));
+    for (let i = 0; i < 3; i++) onFrame(loud());              // barge in
+    ws.push(chunk("a", 1));                                   // seen before: dropped
+    ws.push(chunk("n", 0, true));                             // new: held
+    expect(played).toEqual(["a0"]);
+    for (let i = 0; i < 11; i++) onFrame(quiet());
+    expect(played).toEqual(["a0", "n0"]);
   });
 });
