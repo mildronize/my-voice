@@ -78,6 +78,8 @@ export interface Chunk {
   pause?: number;
   /** The final chunk of its text: no pause after it. */
   last?: boolean;
+  /** Silence the voice already leaves at a join (end of a chunk + start of the next): part of the pause. */
+  joinSilence?: number;
 }
 
 export interface Player {
@@ -90,8 +92,9 @@ export interface Player {
   release(): void;
 }
 
-/** Plays in arrival order. Between two chunks of one text it keeps `pause` ms of silence counted
- * from the end of the first: the next chunk starts when the pause is over AND it has arrived,
+/** Plays in arrival order. Between two chunks of one text it keeps `pause` ms of silence, of which
+ * `joinSilence` is already in the audio, so it waits `pause - joinSilence` (at least 0) from the
+ * end of the first: the next chunk starts when that wait is over AND it has arrived,
  * so a chunk that is still being synthesized is not delayed further. A different text does not
  * wait. No onIdle during a pause: the text is not over. */
 export function createPlayer(onIdle: () => void): Player {
@@ -124,15 +127,16 @@ export function createPlayer(onIdle: () => void): Player {
     current = new Audio(url);
     const done = () => {
       clear();
-      const { id, pause, last } = item.chunk;
-      if (id && pause && pause > 0 && !last) {
+      const { id, pause = 0, last, joinSilence = 0 } = item.chunk;
+      const wait = pause - joinSilence;
+      if (id && wait > 0 && !last) {
         pausing = {
           id,
           timer: setTimeout(() => {
             pausing = null;
             next();
             if (!current) onIdle();
-          }, pause),
+          }, wait),
         };
         next(); // only a different text can start now
         return;

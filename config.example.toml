@@ -26,9 +26,11 @@ default_voice = "f_elderly_low"
 # "sentence" (default) breaks after . ! ? … and line breaks, then at spaces inside a long
 # sentence; "whitespace" breaks at spaces only; "off" speaks each text as one piece.
 # first_chars caps the first chunk (faster first audio), max_chars the others.
-# pause_ms (0..5000) adds silence between chunks of one text, overlapping synthesis; a
-# session can override it with set_voice.
-options = {}   # e.g. { threads = 2, chunk = "sentence", max_chars = 200, first_chars = 80, pause_ms = 0 }
+# pause_ms (0..5000) is the silence between chunks of one text, overlapping synthesis; a
+# session can override it with set_voice. join_silence_ms (0..2000, default 220) is the silence
+# the voice already leaves at each join and is taken off the pause: when it matches the voice,
+# the listener hears about pause_ms.
+options = {}   # e.g. { threads = 2, chunk = "sentence", max_chars = 200, first_chars = 80, pause_ms = 0, join_silence_ms = 220 }
 
 [retention]
 sent_days = 7                   # a sent draft is deleted this long after sending

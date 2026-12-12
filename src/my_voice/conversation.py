@@ -229,7 +229,8 @@ class Core:
                 return
             chunks = self.config.tts_chunking.split(text)
             pause = session["voice_settings"].get("pause_ms", self.config.tts_pause_ms)
-            about = {"id": uuid.uuid4().hex, "kind": kind, "total": len(chunks), "pause_ms": pause} | \
+            about = {"id": uuid.uuid4().hex, "kind": kind, "total": len(chunks), "pause_ms": pause,
+                     "join_silence_ms": self.config.tts_join_silence_ms} | \
                 ({"ref": ref} if ref else {})
             self.publish(sid, {"type": "speech", **about})
             for seq, chunk in enumerate(chunks):

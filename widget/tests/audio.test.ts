@@ -129,3 +129,33 @@ describe("pause between the chunks of one text", () => {
     expect(idle).toHaveBeenCalledTimes(2);        // last chunk: idle at once
   });
 });
+
+describe("the voice's own silence at a join is part of the pause", () => {
+  it("waits pause minus join silence", () => {
+    const p = createPlayer(() => {});
+    p.play(A0, { id: "a", pause: 2000, joinSilence: 220 });
+    p.play(A1, { id: "a", pause: 2000, joinSilence: 220 });
+    end();
+    vi.advanceTimersByTime(1779);
+    expect(started()).toEqual([A0]);
+    vi.advanceTimersByTime(1);
+    expect(started()).toEqual([A0, A1]);
+  });
+
+  it("plays at once when the pause is no longer than the join silence", () => {
+    const p = createPlayer(() => {});
+    p.play(A0, { id: "a", pause: 200, joinSilence: 220 });
+    p.play(A1, { id: "a", pause: 200, joinSilence: 220 });
+    end();
+    expect(started()).toEqual([A0, A1]);
+  });
+
+  it("a late chunk is still not delayed further", () => {
+    const p = createPlayer(() => {});
+    p.play(A0, { id: "a", pause: 2000, joinSilence: 220 });
+    end();
+    vi.advanceTimersByTime(2500);
+    p.play(A1, { id: "a", pause: 2000, joinSilence: 220 });
+    expect(started()).toEqual([A0, A1]);
+  });
+});

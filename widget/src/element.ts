@@ -165,7 +165,8 @@ export class MyVoiceWidget extends HTMLElement {
       case "audio":
         if (this.dropAudio(m)) break;
         if (m.id) this.heardIds.add(m.id);
-        this.player.play(m.wav_b64, { id: m.id, pause: m.pause_ms, last: m.last });
+        this.player.play(m.wav_b64, { id: m.id, pause: m.pause_ms, last: m.last,
+                                        joinSilence: m.join_silence_ms });
         if (this.player.playing && this.vad.phase !== "speech" && this.handsfree) this.vad.reset("speaking");
         break;
       case "state":

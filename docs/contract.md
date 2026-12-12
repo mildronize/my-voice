@@ -35,7 +35,8 @@ device = "cpu"
 default_voice = "f_elderly_low"
 options = {}          # threads = 2; chunk = "sentence" (default) | "whitespace" | "off",
                       # max_chars = 200, first_chars = 80 (speech is cut into chunks, section 6),
-                      # pause_ms = 0 (0..5000, silence between chunks of one text, section 6)
+                      # pause_ms = 0 (0..5000, silence between chunks of one text, section 6),
+                      # join_silence_ms = 220 (0..2000, the voice's own silence at a join; server only)
 [retention]
 sent_days = 7
 unsent_days = 2
@@ -125,8 +126,8 @@ Server -> client:
   (only those that were set), so a browser with no settings of its own shows what the session will do
 - `partial {text}` live STT; `user_final {text}`
 - `draft {version, text}`
-- `say {text, kind: "voice"|"reply"|"notice"}` then, if TTS is on, `speech {id, kind, total, pause_ms, ref?}`
-  and `total` messages `audio {id, kind, total, pause_ms, ref?, seq, last, wav_b64, sample_rate}`. The text is cut into
+- `say {text, kind: "voice"|"reply"|"notice"}` then, if TTS is on, `speech {id, kind, total, pause_ms, join_silence_ms, ref?}`
+  and `total` messages `audio {id, kind, total, pause_ms, join_silence_ms, ref?, seq, last, wav_b64, sample_rate}`. The text is cut into
   `total` chunks (`[tts] options.chunk`); each chunk's `audio` is sent as soon as it is synthesized, so
   chunk 0 can play while chunk 1 is made. `id` is one per spoken text, `seq` counts from 0 and `last` is
   true on the final chunk. `speech` comes before any of its chunks, so a client can show "preparing
@@ -134,13 +135,17 @@ Server -> client:
   `speech`. `ref` is the reply's ref on speech of a target reply (`kind: "reply"`, or the notice
   spoken for a reply with no usable text). If the client leaves or TTS is turned off mid-text, the
   remaining chunks are not sent, so `last` may never arrive. `POST /v1/tts` still returns the whole text.
-  `pause_ms` is the session's `set_voice` value, else `[tts] options.pause_ms`. The widget's player
-  starts chunk n+1 of the same `id` when both `pause_ms` have passed since chunk n stopped playing and
-  chunk n+1 has arrived: the pause overlaps synthesis and is never added to it (pause 2 s, chunk ready
-  3 s after: it plays at 3 s). No pause after `last` or before a different text. The audio itself is
-  not trimmed, so between chunks the listener hears the synthesizer's own edge silence (wayu: about
-  0.3-0.45 s per join) plus `pause_ms`. Stopping, barge-in, the user starting to talk and turning
-  read-aloud off cancel a pause in progress.
+  `pause_ms` is the session's `set_voice` value, else `[tts] options.pause_ms`. `join_silence_ms` is
+  `[tts] options.join_silence_ms` (server config only): the silence the voice already leaves at a join,
+  the end of one chunk plus the start of the next (wayu `f_elderly_low` measured 197-248 ms, hence the
+  default 220). The widget's player waits `pause_ms - join_silence_ms` (at least 0) after chunk n stops
+  playing, and starts chunk n+1 of the same `id` when that wait is over AND chunk n+1 has arrived: the
+  wait overlaps synthesis and is never added to it (pause 2 s, chunk ready 3 s after: it plays at 3 s).
+  When `join_silence_ms` matches the voice's built-in silence, the listener hears about `pause_ms`
+  between chunks; a pause no longer than `join_silence_ms` plays the next chunk at once (the listener
+  hears only the built-in silence). The audio is not trimmed or measured. A missing `join_silence_ms`
+  counts as 0. No pause after `last` or before a different text. Stopping, barge-in, the user starting
+  to talk and read-aloud off cancel a pause in progress.
 - `state {state, mode, profile_used}`
 - `sent {ref, draft_version}`
 - `reply {ref, raw, spoken, source}`
