@@ -266,3 +266,113 @@ Behaviour:
 - The console sets no `mode` attribute on the widget; the user picks the mode in the widget.
 - `getToken()` in the console returns `{token, session_id}`.
 - A profile that exists but is not `claude-code` also falls back to `default_profile`.
+
+## 11. Headless widget API (VCE-1 v3, slice 3)
+
+The host (the Console) draws the voice UI itself; the widget keeps the WebSocket, the mic, the VAD
+and the player and reports what they do. Product decisions: clara's v3 design, approved by Mild
+(the Console draws the UI; no transcript box in the widget; interrupt-by-speaking off by default).
+Additive: without `headless` the old UI keeps working.
+
+### 11.1 Element
+
+`<my-voice-widget headless endpoint session-id token>`. With `headless` the element shows nothing
+(`display: none`) and has no controls; everything goes through the methods and events below. The
+other attributes, `getToken()` and reconnection are as in sections 8 and 9. The events in 11.3 are
+also raised without `headless`.
+
+### 11.2 Methods
+
+All return at once (`voices()` returns a promise). A refused call raises `voice-error` and changes nothing.
+
+| method | what it does |
+|---|---|
+| `setMode(mode)` | `set_mode`; the session remembers it (per crew). |
+| `talk()` | Push-to-talk toggle: first call opens the mic and starts an utterance, the second ends it. Allowed while `waiting` (an explicit act leaves waiting). Refused (`not-owner`) on an observer. |
+| `setHandsfree(on)` | Opens / closes the mic under VAD control. Does not save the preference (use `setVoice({handsfree})`). |
+| `stopSpeaking()` | State F "Stop": stops playback; the rest of that text is not played. Raises `not-spoken` reason `interrupted`. The server keeps synthesizing it, so the cache can complete. |
+| `readInstead()` | State E "Read it instead": as `stopSpeaking`, and sends `speech_cancel {id}` so the server stops synthesizing that text. Reason `read-instead`. |
+| `stopWaiting()` | State D "Stop waiting": the widget leaves `waiting` and listens again. The server is not told; the reply, when it comes, is still shown and spoken. |
+| `send()` / `final()` | `POST .../send` / `.../final`, as the old buttons. |
+| `replay({id?, text})` | Plays the cached audio of `id` if all its chunks are cached, else synthesizes `text` with `POST /v1/tts` using the session's voice and speed. Refused (`not-owner`) on an observer. |
+| `takeover()` | "Use it here": sends `claim`. |
+| `setVoice(partial)` | Any of `voice, speed, tts_enabled, pause_ms, barge, handsfree`. Sent as `set_voice`; `voice-settings` with `saved: true` follows only when the server confirms. |
+| `voices()` | `GET /v1/voices` -> `{default, voices}`. |
+
+### 11.3 Events
+
+`CustomEvent`, `bubbles: true, composed: true`, data in `detail`.
+
+| event | detail | when |
+|---|---|---|
+| `voice-status` | `{state, ...}` (11.4) | every change of status |
+| `voice-partial` | `{text}` | live STT words |
+| `voice-user-final` | `{text}` | the utterance's final text |
+| `voice-draft` | `{version, text}` | the draft changed |
+| `draft-final` | `{text}` | unchanged (section 8) |
+| `voice-sent` | `{ref, draft_version}` | the draft was delivered |
+| `voice-reply` | `{ref, raw, spoken, id?}` | a crew reply; `id` is the speech id of `spoken` (for `replay`), absent when nothing is spoken |
+| `voice-settings` | `{settings, saved}` | `saved: false` once after connecting (what the session has); `saved: true` only after the server confirmed a `set_voice`. `settings` is the effective set: `{voice, speed, tts_enabled, pause_ms, barge, handsfree}` |
+| `voice-error` | `{code, message}` | codes below; `message` is human-readable |
+
+`voice-error` codes: `mic-blocked` (permission denied), `mic-unavailable` (no device or other mic
+failure), `disconnected` (lost the connection after retries), `unreachable` (never connected),
+`token-expired` (4401 and no fresh token), `tts-failed`, `not-owner`, `setting-rejected` (the server
+refused a `set_voice` value; nothing was saved), `origin-refused` (4403), `server` (any other server
+`error`).
+
+### 11.4 Status
+
+One status at a time; `n` and `total` count chunks, `n` is 1-based.
+
+| state | extra fields | meaning |
+|---|---|---|
+| `idle` | | connected, nothing happening, mic off |
+| `listening` | `mode, handsfree` | mic on: the user is talking (push-to-talk or VAD heard speech) or hands-free is waiting for speech |
+| `waiting` | | an utterance or a send is being handled, or a sent message awaits the crew's reply (server `awaiting_reply`), and `stopWaiting()` was not called. Hands-free ignores mic frames completely while waiting |
+| `preparing` | `id, n, total, kind, ref?` | `speech` arrived and its chunk `n` has not started playing yet |
+| `speaking` | `id, n, total, kind, ref?` | chunk `n` of `total` is playing (also during the pause after it) |
+| `not-spoken` | `id, kind, reason, ref?` | audio of text `id` was set aside; `reason`: `interrupted`, `read-instead`, `tts-off`, `failed`, `other-tab`. Stays until anything else happens; if something else is already going on, the next status follows at once |
+| `other-tab` | | another connection of this session is the voice owner (11.5) |
+| `error` | `code, message` | voice cannot work: `disconnected` (also while reconnecting), `unreachable`, `token-expired`, `origin-refused`, `mic-blocked`, `mic-unavailable` |
+
+Precedence when several hold: `error` > `other-tab` > `listening` (the user is talking) > `speaking`
+> `preparing` > `waiting` > `not-spoken` > `listening` (hands-free, nobody talking) > `idle`.
+
+For a reply that is not spoken because read-aloud is off or this tab is not the owner, `not-spoken`
+is raised with the reply's `id` and reason `tts-off` / `other-tab`. `failed`: the server reported
+`tts-failed` for that text, or a chunk could not be played.
+
+Kept audio: every text's chunks are kept in memory keyed by `id`, last 10 texts, oldest evicted
+first; the cache is lost on page reload. `replay` of a text with all chunks cached plays them
+without a request.
+
+### 11.5 Server additions (WebSocket, section 6)
+
+Client -> server:
+- `set_voice` also takes `barge` (bool, default false) and `handsfree` (bool, default false), stored
+  in the session's voice settings (one session = owner+consumer+target, so per crew). A value of the
+  wrong type or out of range: `error {code: "setting-rejected", message}` and nothing of that message
+  is saved. `tts_enabled` must be a bool.
+- `speech_cancel {id}`: stop synthesizing the remaining chunks of that text, and only that text.
+  An unknown or finished `id` is ignored.
+- `claim`: this connection becomes the voice owner.
+
+Server -> client:
+- `voice_settings {voice_settings, saved}`: the effective settings (stored values over the defaults:
+  `voice` = `[tts] default_voice`, `speed` 1.0, `tts_enabled` true, `pause_ms` from config, `barge`
+  false, `handsfree` false). Sent with `saved: false` right after `ready`, and to every connection
+  of the session with `saved: true` after a `set_voice` was stored. `ready.session.voice_settings`
+  is unchanged (only what was set).
+- `speech` also carries `text`, the whole text being spoken.
+- `reply` also carries `id` when `spoken` is not null: the id its `speech` will use.
+- `voice_owner {owner}`: sent to each connection right after `ready`, and again whenever it changes.
+- `error` may carry `code`: `not-owner`, `tts-failed`, `setting-rejected`. Without `code` it is as before.
+
+Voice owner, one per session: the first connection is the owner. Later connections are observers:
+they receive every text message (`draft`, `say`, `reply`, `state`, `sent`, `final`, ...) but no
+`speech` / `audio`, and their `utterance_start` gets `error {code: "not-owner"}` (their binary frames
+are ignored). `claim` makes the caller the owner; the previous owner gets `voice_owner {owner:false}`
+and drops any utterance in progress; the widget stops its mic and player. When the owner
+disconnects, the oldest remaining connection becomes the owner and is told `voice_owner {owner:true}`.
+A text being spoken when ownership moves: its remaining chunks go to the new owner.
