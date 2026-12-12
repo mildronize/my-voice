@@ -25,7 +25,8 @@ def check_one_text(messages, text, kind, ref=None):
     assert len(chunks) > 1
     say, announce, *audio = messages
     assert say == {"type": "say", "text": text, "kind": kind}
-    about = {"id": announce["id"], "kind": kind, "total": len(chunks), "pause_ms": 0} | ({"ref": ref} if ref else {})
+    about = {"id": announce["id"], "kind": kind, "total": len(chunks), "pause_ms": 0,
+             "join_silence_ms": 220} | ({"ref": ref} if ref else {})
     assert announce == {"type": "speech", **about, "text": text} and announce["id"]
     assert [{k: m[k] for k in (*about, "seq", "last")} for m in audio] == \
         [{**about, "seq": i, "last": i == len(chunks) - 1} for i in range(len(chunks))]
@@ -119,3 +120,31 @@ def test_a_bad_configured_pause_is_refused_at_startup(tmp_path, bad):
     (tmp_path / "ok").mkdir()
     ok = World(tmp_path / "ok", "options = { pause_ms = 5000 }")
     assert load_config(ok.config_path).tts_pause_ms == 5000
+
+
+# ---- the silence the voice already puts at each join, taken off the pause (server config only)
+
+def test_join_silence_defaults_to_220_and_is_sent_with_every_chunk(client, connect):
+    sid, token, _ = new_session(client, mode="talk-through")
+    with connect(sid, token) as v:
+        turn = v.say_utterance("say:" + LONG)
+    said = [m for m in turn if m["type"] in ("speech", "audio")]
+    assert len(said) > 2 and all(m["join_silence_ms"] == 220 for m in said)
+
+
+@pytest.mark.parametrize("world", ["0, join_silence_ms = 0"], indirect=True)
+def test_join_silence_can_be_configured(client, connect):
+    sid, token, _ = new_session(client, mode="talk-through")
+    with connect(sid, token) as v:
+        turn = v.say_utterance("say:" + LONG)
+    assert {m["join_silence_ms"] for m in turn if m["type"] in ("speech", "audio")} == {0}
+
+
+@pytest.mark.parametrize("bad", ["-1", "2001", '"220"', "true", "0.2"])
+def test_a_bad_join_silence_is_refused_at_startup(tmp_path, bad):
+    from my_voice.config import load_config
+    with pytest.raises(ValueError, match="join_silence_ms"):
+        load_config(World(tmp_path, f"options = {{ join_silence_ms = {bad} }}").config_path)
+    (tmp_path / "ok").mkdir()
+    assert load_config(World(tmp_path / "ok", "options = { join_silence_ms = 2000 }").config_path) \
+        .tts_join_silence_ms == 2000

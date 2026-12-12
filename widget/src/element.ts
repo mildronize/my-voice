@@ -332,7 +332,8 @@ export class MyVoiceWidget extends HTMLElement {
           this.heardIds.add(m.id);
           if (!this.pending.includes(m.id)) this.pending.push(m.id);
         }
-        this.player.play(m.wav_b64, { id: m.id, pause: m.pause_ms, last: m.last, seq: m.seq });
+        this.player.play(m.wav_b64, { id: m.id, pause: m.pause_ms, last: m.last, seq: m.seq,
+                                        joinSilence: m.join_silence_ms });
         if (this.player.playing && this.vad.phase !== "speech" && this.handsfree && !this.isWaiting()) {
           this.vad.reset("speaking");
         }

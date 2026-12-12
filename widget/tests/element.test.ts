@@ -365,6 +365,20 @@ describe("pause between chunks, with the real player", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("takes the join silence the server sends off the pause", () => {
+    const ws = (mount(), FakeSocket.all[0]);
+    ready(ws);
+    const audio = (seq: number) => ({ type: "audio", kind: "reply", id: "a", seq, total: 2, last: seq === 1,
+                                      pause_ms: 2000, join_silence_ms: 220, wav_b64: btoa(`a${seq}`), sample_rate: 24000 });
+    ws.push(audio(0));
+    ws.push(audio(1));
+    audios[0].onended!();
+    vi.advanceTimersByTime(1779);
+    expect(started).toEqual(["a0"]);
+    vi.advanceTimersByTime(1);
+    expect(started).toEqual(["a0", "a1"]);
+  });
+
   it("a user who starts talking during a pause cuts off the rest of that text", async () => {
     let onFrame!: (f: Float32Array) => void;
     MyVoiceWidget.openMic = async (cb) => { onFrame = cb; return { close() {} }; };
