@@ -317,6 +317,7 @@ All return at once (`voices()` returns a promise). A refused call raises `voice-
 | `draft-final` | `{text}` | unchanged (section 8) |
 | `voice-sent` | `{ref, draft_version}` | the draft was delivered |
 | `voice-reply` | `{ref, raw, spoken, id?}` | a crew reply; `id` is the speech id of `spoken` (for `replay`), absent when nothing is spoken |
+| `voice-mode` | `{mode, profile_used}` | once after the first server `state` of each connection, then whenever a `state` carries a different `mode` or `profile_used` (`null` until the assistant has run). The session's remembered mode, known while idle |
 | `voice-settings` | `{settings, saved}` | `saved: false` once after connecting (what the session has); `saved: true` only after the server confirmed a `set_voice`. `settings` is the effective set: `{voice, speed, tts_enabled, pause_ms, barge, handsfree}` |
 | `voice-error` | `{code, message}` | codes below; `message` is human-readable |
 

@@ -30,7 +30,7 @@ let onFrame: (f: Float32Array) => void;
 let micOpen = 0;
 
 const NAMES = ["voice-status", "voice-partial", "voice-user-final", "voice-draft", "draft-final", "voice-sent",
-               "voice-reply", "voice-settings", "voice-error"];
+               "voice-reply", "voice-settings", "voice-error", "voice-mode"];
 const statuses = () => events.filter(([n]) => n === "voice-status").map(([, d]) => d);
 const lastStatus = () => statuses().at(-1);
 const of = (name: string) => events.filter(([n]) => n === name).map(([, d]) => d);
@@ -176,6 +176,43 @@ describe("events", () => {
         FakeSocket.all[i].drop(1006);
       }
       expect(of("voice-error").at(-1)).toMatchObject({ code: "unreachable" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("voice-mode", () => {
+  it("reports the session's mode and profile once after the first state, then only when they change", () => {
+    mount();
+    const ws = FakeSocket.all[0];
+    ready(ws, { mode: "dictate" });
+    expect(of("voice-mode")).toEqual([{ mode: "dictate", profile_used: null }]);
+    ws.push({ type: "state", state: "drafting", mode: "dictate", profile_used: null });
+    expect(of("voice-mode")).toHaveLength(1);
+    ws.push({ type: "state", state: "idle", mode: "converse", profile_used: null });
+    ws.push({ type: "state", state: "drafting", mode: "converse", profile_used: "claude-auto" });
+    ws.push({ type: "state", state: "idle", mode: "converse", profile_used: "claude-auto" });
+    expect(of("voice-mode")).toEqual([
+      { mode: "dictate", profile_used: null },
+      { mode: "converse", profile_used: null },
+      { mode: "converse", profile_used: "claude-auto" },
+    ]);
+  });
+
+  it("is raised again after a reconnect", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      mount();
+      ready(FakeSocket.all[0], { mode: "converse" });
+      FakeSocket.all[0].drop(1006);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(FakeSocket.all).toHaveLength(2);
+      ready(FakeSocket.all[1], { mode: "converse" });
+      expect(of("voice-mode")).toEqual([
+        { mode: "converse", profile_used: null },
+        { mode: "converse", profile_used: null },
+      ]);
     } finally {
       vi.useRealTimers();
     }

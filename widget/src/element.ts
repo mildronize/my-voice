@@ -78,6 +78,7 @@ export class MyVoiceWidget extends HTMLElement {
   private effective: Settings = {}; // what the session will do, from voice_settings
   private picked: string | null = null; // the mode the user chose here, over the attribute
   private micGeneration = 0;
+  private reportedMode: string | null = null; // the last voice-mode raised, reset on each ready
 
   constructor() {
     super();
@@ -284,6 +285,7 @@ export class MyVoiceWidget extends HTMLElement {
     switch (m.type) {
       case "ready": {
         if (this.blocked && CONNECTION.has(this.blocked.code)) this.blocked = null;
+        this.reportedMode = null; // the first state after this one is reported
         this.showMode(m.session.mode);
         this.stored = m.session.voice_settings ?? {};
         this.text(".draft", m.draft?.text ?? "");
@@ -338,8 +340,13 @@ export class MyVoiceWidget extends HTMLElement {
           this.vad.reset("speaking");
         }
         break;
-      case "state":
+      case "state": {
         this.showMode(m.mode);
+        const reported = { mode: m.mode, profile_used: m.profile_used ?? null };
+        if (JSON.stringify(reported) !== this.reportedMode) {
+          this.reportedMode = JSON.stringify(reported);
+          this.emit("voice-mode", reported);
+        }
         this.text(".status", STATES[m.state] ?? m.state);
         this.text(".profile", m.profile_used ? `profile: ${m.profile_used}` : "");
         this.awaiting = m.state === "awaiting_reply";
@@ -349,6 +356,7 @@ export class MyVoiceWidget extends HTMLElement {
         this.pending = this.pending.filter((id) => id === this.playingNow?.id || this.complete(id));
         this.resume();
         break;
+      }
       case "sent":
         this.text(".draft", "");
         this.line("notice", "✓ sent");
