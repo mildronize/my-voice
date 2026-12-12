@@ -25,6 +25,8 @@ from .store import SESSION_PUBLIC, Store
 log = logging.getLogger("my_voice")
 
 MODES = ("dictate", "talk-through", "converse")
+VOICE_KEYS = ("voice", "speed", "tts_enabled", "pause_ms", "barge", "handsfree")
+OWNER_ONLY = ("speech", "audio")  # what only the session's voice owner receives
 SPEED = (0.6, 1.4)
 IDLE_AGENT_SECS = 900
 PURGE_EVERY = 3600
@@ -38,9 +40,10 @@ NOT_SUMMARISED = "มีคำตอบกลับมาแล้ว แต่�
 
 
 class ConversationError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, code: str | None = None):
         super().__init__(message)
         self.status = status
+        self.code = code  # for the widget (contract 11.5), e.g. "setting-rejected"
 
 
 @dataclass
@@ -73,7 +76,10 @@ class Core:
         self._speech_tail: dict[str, asyncio.Future] = {}  # per session: done when its last text is spoken
         self._agent_locks = defaultdict(asyncio.Lock)
         self._agents: dict[str, Agent] = {}
-        self._subscribers: dict[str, set[asyncio.Queue]] = defaultdict(set)
+        self._subscribers: dict[str, list[asyncio.Queue]] = defaultdict(list)  # in connection order
+        self._owner: dict[str, asyncio.Queue] = {}   # per session: the one connection that gets speech
+        self._speaking: dict[str, str] = {}          # speech id -> session, while its chunks are made
+        self._cancelled: set[str] = set()            # speech ids whose remaining chunks are not made
         self._contexts: dict[tuple, tuple[float, Context]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
@@ -155,7 +161,17 @@ class Core:
         # voice_settings also records the TTS engine and model path, which stay private
         stored = session["voice_settings"]
         return {k: session[k] for k in SESSION_PUBLIC} | {
-            "voice_settings": {k: stored[k] for k in ("voice", "speed", "tts_enabled", "pause_ms") if k in stored}}
+            "voice_settings": {k: stored[k] for k in VOICE_KEYS if k in stored}}
+
+    def effective_settings(self, sid) -> dict:
+        """What the session will do: the stored settings over the defaults (contract 11.5)."""
+        stored = self.session(sid)["voice_settings"]
+        defaults = {"voice": self.tts.default_voice, "speed": 1.0, "tts_enabled": True,
+                    "pause_ms": self.config.tts_pause_ms, "barge": False, "handsfree": False}
+        return {k: stored.get(k, v) for k, v in defaults.items()}
+
+    def settings_message(self, sid, saved: bool) -> dict:
+        return {"type": "voice_settings", "voice_settings": self.effective_settings(sid), "saved": saved}
 
     def draft(self, sid) -> dict | None:
         d = self.store.current_draft(sid)
@@ -183,14 +199,44 @@ class Core:
 
     # events to connected widgets
     def subscribe(self, sid) -> asyncio.Queue:
+        """A new connection. The first one of a session is its voice owner."""
         q = asyncio.Queue()
-        self._subscribers[sid].add(q)
+        self._subscribers[sid].append(q)
+        self._owner.setdefault(sid, q)
         return q
 
     def unsubscribe(self, sid, q):
-        self._subscribers[sid].discard(q)
+        conns = self._subscribers.get(sid, [])
+        if q in conns:
+            conns.remove(q)
+        if self._owner.get(sid) is q:
+            del self._owner[sid]
+            if conns:  # the oldest remaining connection takes over
+                self._owner[sid] = conns[0]
+                conns[0].put_nowait({"type": "voice_owner", "owner": True})
+
+    def is_owner(self, sid, q) -> bool:
+        return self._owner.get(sid) is q
+
+    def owner_message(self, sid, q) -> dict:
+        return {"type": "voice_owner", "owner": self.is_owner(sid, q)}
+
+    def claim(self, sid, q):
+        """`claim`: this connection gets the voice; the previous owner is told it lost it."""
+        old = self._owner.get(sid)
+        if old is q or q not in self._subscribers.get(sid, []):
+            return
+        self._owner[sid] = q
+        if old is not None:
+            old.put_nowait({"type": "voice_owner", "owner": False})
+        q.put_nowait({"type": "voice_owner", "owner": True})
 
     def publish(self, sid, message: dict):
+        if message["type"] in OWNER_ONLY:
+            owner = self._owner.get(sid)
+            if owner is not None:
+                owner.put_nowait(message)
+            return
         for q in self._subscribers.get(sid, ()):
             q.put_nowait(message)
 
@@ -205,9 +251,14 @@ class Core:
             return wav_bytes(self.tts.synth(text, voice, speed), self.tts.sample_rate)
 
     def _listening(self, sid) -> bool:
-        return bool(self._subscribers.get(sid)) and self.voice_settings(self.session(sid))[2]
+        return sid in self._owner and self.voice_settings(self.session(sid))[2]
 
-    def _audio(self, sid, text: str, kind: str, ref: str | None = None):
+    def cancel_speech(self, sid, speech_id):
+        """`speech_cancel`: the rest of that one text is not synthesized. Unknown ids are ignored."""
+        if self._speaking.get(speech_id) == sid:
+            self._cancelled.add(speech_id)
+
+    def _audio(self, sid, text: str, kind: str, ref: str | None = None, speech_id: str | None = None):
         """Speak `text`: a `speech` message announcing how many chunks it has, then one `audio`
         message per chunk with the same id, each sent as soon as it is synthesized. `ref` ties a
         reply's speech to the reply. Returns a coroutine that must be awaited or run as a task.
@@ -217,9 +268,10 @@ class Core:
         start after a text that is awaited directly, and must still be spoken first."""
         before = self._speech_tail.get(sid)
         done = self._speech_tail[sid] = asyncio.get_running_loop().create_future()
-        return self._speak(sid, text, kind, ref, before, done)
+        return self._speak(sid, text, kind, ref, speech_id or uuid.uuid4().hex, before, done)
 
-    async def _speak(self, sid, text, kind, ref, before: asyncio.Future | None, done: asyncio.Future):
+    async def _speak(self, sid, text, kind, ref, speech_id, before: asyncio.Future | None, done: asyncio.Future):
+        self._speaking[speech_id] = sid
         try:
             if before is not None:
                 await asyncio.shield(before)
@@ -229,22 +281,29 @@ class Core:
                 return
             chunks = self.config.tts_chunking.split(text)
             pause = session["voice_settings"].get("pause_ms", self.config.tts_pause_ms)
-            about = {"id": uuid.uuid4().hex, "kind": kind, "total": len(chunks), "pause_ms": pause} | \
+            about = {"id": speech_id, "kind": kind, "total": len(chunks), "pause_ms": pause} | \
                 ({"ref": ref} if ref else {})
-            self.publish(sid, {"type": "speech", **about})
+            self.publish(sid, {"type": "speech", **about, "text": text})
             for seq, chunk in enumerate(chunks):
                 if seq and not self._listening(sid):   # left, or turned speech off, mid-text
+                    return
+                if speech_id in self._cancelled:       # speech_cancel
                     return
                 try:
                     wav = await asyncio.to_thread(self.synth, chunk, voice, speed)
                 except Exception:
                     log.exception("tts failed")
-                    self.publish(sid, {"type": "error", "message": "text to speech failed"})
+                    self.publish(sid, {"type": "error", "message": "text to speech failed", "code": "tts-failed",
+                                       "id": speech_id})
+                    return
+                if speech_id in self._cancelled:       # cancelled while this chunk was made
                     return
                 self.publish(sid, {"type": "audio", **about, "wav_b64": base64.b64encode(wav).decode(),
                                    "sample_rate": self.tts.sample_rate, "seq": seq,
                                    "last": seq == len(chunks) - 1})
         finally:
+            self._speaking.pop(speech_id, None)
+            self._cancelled.discard(speech_id)
             done.set_result(None)
             if self._speech_tail.get(sid) is done:
                 del self._speech_tail[sid]
@@ -262,25 +321,36 @@ class Core:
         self.store.update_session(sid, mode=mode, updated_at=int(self.clock()))
         self.publish(sid, self.state_message(sid))
 
-    def set_voice(self, sid, voice=None, speed=None, tts_enabled=None, pause=None):
+    def set_voice(self, sid, change: dict) -> dict:
+        """Check every value first, then store them all, or none (contract 11.5). Returns the
+        `voice_settings` confirmation, which the caller publishes."""
         settings = dict(self.session(sid)["voice_settings"])
+
+        def rejected(message):
+            return ConversationError(400, message, "setting-rejected")
+
+        voice, speed = change.get("voice"), change.get("speed")
         if voice is not None:
             if voice not in {v.id for v in self.tts.voices()}:
-                raise ConversationError(400, "unknown voice")
+                raise rejected("unknown voice")
             settings["voice"] = voice
         if speed is not None:
-            if not isinstance(speed, (int, float)) or not SPEED[0] <= speed <= SPEED[1]:
-                raise ConversationError(400, f"speed must be between {SPEED[0]} and {SPEED[1]}")
+            if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not SPEED[0] <= speed <= SPEED[1]:
+                raise rejected(f"speed must be between {SPEED[0]} and {SPEED[1]}")
             settings["speed"] = float(speed)
-        if tts_enabled is not None:
-            settings["tts_enabled"] = tts_enabled is True
-        if pause is not None:
+        for key in ("tts_enabled", "barge", "handsfree"):
+            if change.get(key) is not None:
+                if not isinstance(change[key], bool):
+                    raise rejected(f"{key} must be true or false")
+                settings[key] = change[key]
+        if change.get("pause_ms") is not None:
             try:
-                settings["pause_ms"] = pause_ms(pause)
+                settings["pause_ms"] = pause_ms(change["pause_ms"])
             except ValueError as e:
-                raise ConversationError(400, str(e)) from None
+                raise rejected(str(e)) from None
         settings.update(tts_engine=self.tts.id, tts_model=self.tts.model)
         self.store.update_session(sid, voice_settings=settings)
+        return self.settings_message(sid, saved=True)
 
     # plugin context and the claude process
     async def context(self, sid) -> Context:
@@ -500,12 +570,14 @@ class Core:
                     except (DriverError, PluginError, ConversationError) as e:
                         log.warning("reply rewrite failed: %s", e)
                         self.publish(sid, {"type": "error", "message": str(e)})
+            speech_id = uuid.uuid4().hex if spoken else None  # named in `reply`, so it can be replayed
             if spoken:
                 self.store.add_turn(sid, "reply_spoken", spoken, self.clock(), engine=self.tts.id)
                 self.publish(sid, {"type": "say", "text": spoken, "kind": kind})
-            self.publish(sid, {"type": "reply", "ref": ref, "raw": raw, "spoken": spoken, "source": source})
+            self.publish(sid, {"type": "reply", "ref": ref, "raw": raw, "spoken": spoken, "source": source} |
+                         ({"id": speech_id} if speech_id else {}))
             if spoken:
-                await self._audio(sid, spoken, kind, ref)
+                await self._audio(sid, spoken, kind, ref, speech_id)
             elif mode != "dictate":
                 await self._notice(sid, NOT_SUMMARISED, ref)
             self.publish(sid, self.state_message(sid))

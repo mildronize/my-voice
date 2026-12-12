@@ -361,13 +361,14 @@ Client -> server:
 Server -> client:
 - `voice_settings {voice_settings, saved}`: the effective settings (stored values over the defaults:
   `voice` = `[tts] default_voice`, `speed` 1.0, `tts_enabled` true, `pause_ms` from config, `barge`
-  false, `handsfree` false). Sent with `saved: false` right after `ready`, and to every connection
+  false, `handsfree` false). Sent with `saved: false` after `ready` and its `state`, and to every connection
   of the session with `saved: true` after a `set_voice` was stored. `ready.session.voice_settings`
   is unchanged (only what was set).
 - `speech` also carries `text`, the whole text being spoken.
 - `reply` also carries `id` when `spoken` is not null: the id its `speech` will use.
-- `voice_owner {owner}`: sent to each connection right after `ready`, and again whenever it changes.
-- `error` may carry `code`: `not-owner`, `tts-failed`, `setting-rejected`. Without `code` it is as before.
+- `voice_owner {owner}`: sent to each connection after that first `voice_settings`, and again whenever it changes.
+- `error` may carry `code`: `not-owner`, `tts-failed` (also carries the speech `id`), `setting-rejected`.
+  Without `code` it is as before.
 
 Voice owner, one per session: the first connection is the owner. Later connections are observers:
 they receive every text message (`draft`, `say`, `reply`, `state`, `sent`, `final`, ...) but no

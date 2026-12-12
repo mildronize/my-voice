@@ -26,7 +26,7 @@ def check_one_text(messages, text, kind, ref=None):
     say, announce, *audio = messages
     assert say == {"type": "say", "text": text, "kind": kind}
     about = {"id": announce["id"], "kind": kind, "total": len(chunks), "pause_ms": 0} | ({"ref": ref} if ref else {})
-    assert announce == {"type": "speech", **about} and announce["id"]
+    assert announce == {"type": "speech", **about, "text": text} and announce["id"]
     assert [{k: m[k] for k in (*about, "seq", "last")} for m in audio] == \
         [{**about, "seq": i, "last": i == len(chunks) - 1} for i in range(len(chunks))]
     assert all(m["wav_b64"] and m["sample_rate"] == 24000 for m in audio)
@@ -102,7 +102,8 @@ def test_the_configured_pause_and_a_sessions_own(client, connect):
         v.ws.send_json({"type": "set_voice", "pause_ms": 9000})
         v.ws.send_json({"type": "set_voice", "pause_ms": 1500})
         second = v.say_utterance("say:" + LONG)
-    assert {"type": "error", "message": "pause_ms must be a whole number from 0 to 5000"} in v.seen
+    assert {"type": "error", "message": "pause_ms must be a whole number from 0 to 5000",
+            "code": "setting-rejected"} in v.seen
     assert {m["pause_ms"] for m in first if m["type"] in ("speech", "audio")} == {700}
     assert {m["pause_ms"] for m in second if m["type"] in ("speech", "audio")} == {1500}
     with connect(sid, token) as v:

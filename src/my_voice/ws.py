@@ -36,6 +36,8 @@ async def stream(ws: WebSocket, core: Core, sid: str):
     queue = core.subscribe(sid)
     queue.put_nowait({"type": "ready", **core.snapshot(sid)})
     queue.put_nowait(core.state_message(sid))
+    queue.put_nowait(core.settings_message(sid, saved=False))
+    queue.put_nowait(core.owner_message(sid, queue))
     sender = asyncio.create_task(_send(ws, queue))
     try:
         await _receive(ws, core, sid, queue)
@@ -61,8 +63,11 @@ async def _receive(ws: WebSocket, core: Core, sid: str, queue: asyncio.Queue):
         with core.stt_lock:
             return fn(*args)
 
-    def fail(message):
-        queue.put_nowait({"type": "error", "message": message})
+    def fail(message, code=None):
+        queue.put_nowait({"type": "error", "message": message} | ({"code": code} if code else {}))
+
+    def owner():
+        return core.is_owner(sid, queue)
 
     while True:
         msg = await ws.receive()
@@ -71,6 +76,9 @@ async def _receive(ws: WebSocket, core: Core, sid: str, queue: asyncio.Queue):
         try:
             if (chunk := msg.get("bytes")) is not None:
                 if live is None:
+                    continue
+                if not owner():  # the voice moved to another connection mid-utterance
+                    live = None
                     continue
                 size += len(chunk)
                 if len(chunk) % 2 or size > MAX_UTTERANCE_BYTES:
@@ -86,10 +94,16 @@ async def _receive(ws: WebSocket, core: Core, sid: str, queue: asyncio.Queue):
             data = json.loads(msg["text"])
             kind = data.get("type")
             if kind == "utterance_start":
+                if not owner():
+                    live = None
+                    fail("another connection of this session has the voice", "not-owner")
+                    continue
                 core.spawn(core.prewarm(sid))
                 boost = await core.boost(sid)
                 live, size, partial = await asyncio.to_thread(locked, core.stt.stream, boost), 0, ""
             elif kind == "utterance_end":
+                if live is not None and not owner():
+                    live = None
                 if live is not None:
                     text = await asyncio.to_thread(locked, live.finish)
                     live = None
@@ -97,14 +111,17 @@ async def _receive(ws: WebSocket, core: Core, sid: str, queue: asyncio.Queue):
             elif kind == "set_mode":
                 core.set_mode(sid, data.get("mode"))
             elif kind == "set_voice":
-                core.set_voice(sid, data.get("voice"), data.get("speed"), data.get("tts_enabled"),
-                               data.get("pause_ms"))
+                core.publish(sid, core.set_voice(sid, data))
+            elif kind == "speech_cancel":
+                core.cancel_speech(sid, data.get("id"))
+            elif kind == "claim":
+                core.claim(sid, queue)
             else:
                 fail("unknown message")
         except ConversationError as e:
             if e.status == 404:
                 raise
-            fail(str(e))
+            fail(str(e), e.code)
         except (ValueError, KeyError, AttributeError, TypeError):
             fail("bad message")
         except Exception:
