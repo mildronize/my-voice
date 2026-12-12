@@ -10,7 +10,12 @@ export type VadEvent =
   | null;
 
 const FRAME_MS = 100;
-const PREROLL = 4;
+// Frames sent from before the run of loud frames that started the utterance. They are counted
+// back from the run's first frame: counting from its last frame (as before) left only 100 ms
+// before a barge-in and 200 ms before a start, and the first syllable was cut off.
+const PREROLL = 3;
+const START_FRAMES = 2;
+const BARGE_FRAMES = 3;
 const MAX_UTTERANCE_MS = 60_000;
 
 export class Vad {
@@ -48,13 +53,13 @@ export class Vad {
         this.remember(f);
         // Louder and longer than normal speech, so the reply does not interrupt itself.
         this.bargeFrames = rms > threshold * this.bargeMul ? this.bargeFrames + 1 : 0;
-        return this.bargeFrames >= 3 ? this.begin("barge") : null;
+        return this.bargeFrames >= BARGE_FRAMES ? this.begin("barge") : null;
       }
       case "listening": {
         if (!loud) this.floor = 0.95 * this.floor + 0.05 * rms;
         this.remember(f);
         this.loudFrames = loud ? this.loudFrames + 1 : 0;
-        return this.loudFrames >= 2 ? this.begin("start") : null;
+        return this.loudFrames >= START_FRAMES ? this.begin("start") : null;
       }
       case "speech": {
         this.silentMs = loud ? 0 : this.silentMs + FRAME_MS;
@@ -72,11 +77,12 @@ export class Vad {
 
   private remember(f: Float32Array) {
     this.preroll.push(f);
-    if (this.preroll.length > PREROLL) this.preroll.shift();
+    if (this.preroll.length > PREROLL + BARGE_FRAMES) this.preroll.shift();
   }
 
   private begin(type: "start" | "barge"): VadEvent {
-    const frames = this.preroll;
+    const run = type === "barge" ? BARGE_FRAMES : START_FRAMES;
+    const frames = this.preroll.slice(-(run + PREROLL));
     this.reset("speech");
     return { type, frames };
   }

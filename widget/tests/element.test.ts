@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MyVoiceWidget } from "../src/index";
+import { createPlayer } from "../src/audio";
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -199,6 +200,12 @@ describe("<my-voice-widget>", () => {
     expect(ws.sent.some((m) => m.type === "set_voice")).toBe(false);
   });
 
+  it("has interrupt-by-speaking off unless this browser chose it", () => {
+    const w = mount();
+    ready(FakeSocket.all[0]);
+    expect(($(w, ".barge") as HTMLInputElement).checked).toBe(false);
+  });
+
   it("keeps this browser's own voice settings over the session's", async () => {
     localStorage.setItem("my-voice-settings", JSON.stringify({ voice: "a", speed: 1.2, tts_enabled: true }));
     const w = mount();
@@ -223,6 +230,7 @@ describe("<my-voice-widget>", () => {
       return { get playing() { return playing; }, held: false, play(b: string) { playing = true; played.push(b); },
                stop() { playing = false; }, hold() {}, release() {} };
     };
+    localStorage.setItem("my-voice-settings", JSON.stringify({ barge: true })); // off by default
     const w = mount();
     const ws = FakeSocket.all[0];
     ready(ws);
@@ -237,13 +245,159 @@ describe("<my-voice-widget>", () => {
     onFrame(speech); onFrame(speech);
     expect(ws.sent.length).toBe(before);
     ws.push({ type: "user_final", text: "hi" });
-    ws.push({ type: "audio", kind: "voice", wav_b64: "QQ==", sample_rate: 24000 });
+    ws.push({ type: "audio", kind: "voice", id: "v1", seq: 0, total: 2, wav_b64: "QQ==", sample_rate: 24000 });
     ws.push({ type: "state", state: "drafting", mode: "converse", profile_used: null });
     expect(played).toEqual(["QQ=="]);
     for (let i = 0; i < 3; i++) onFrame(new Float32Array(1600).fill(0.3));   // barge in
     expect(ws.sent.slice(before).map((m) => m.type ?? "audio")[0]).toBe("utterance_start");
-    ws.push({ type: "audio", kind: "voice", wav_b64: "Qg==", sample_rate: 24000 });  // stale audio
+    ws.push({ type: "audio", kind: "voice", id: "v1", seq: 1, total: 2, wav_b64: "Qg==", sample_rate: 24000 });  // stale audio
     expect(played).toEqual(["QQ=="]);
     idle();
+  });
+});
+
+describe("speech in chunks", () => {
+  // A player that holds like the real one: queued while held, played on release, dropped on stop.
+  let played: string[];
+  let onFrame: (f: Float32Array) => void;
+  const speech = () => new Float32Array(1600).fill(0.05);
+  const loud = () => new Float32Array(1600).fill(0.3);
+  const quiet = () => new Float32Array(1600);
+  const chunk = (id: string, seq: number, last = false) =>
+    ({ type: "audio", kind: "voice", id, seq, total: 3, last, wav_b64: `${id}${seq}`, sample_rate: 24000 });
+
+  beforeEach(() => {
+    played = [];
+    MyVoiceWidget.openMic = async (cb) => { onFrame = cb; return { close() {} }; };
+    MyVoiceWidget.createPlayer = () => {
+      const queue: string[] = [];
+      let playing = false;
+      const p = {
+        held: false,
+        get playing() { return playing; },
+        play(b: string) { if (p.held) queue.push(b); else { playing = true; played.push(b); } },
+        stop() { queue.length = 0; playing = false; },
+        hold() { p.held = true; },
+        release() { p.held = false; played.push(...queue.splice(0)); },
+      };
+      return p;
+    };
+  });
+
+  async function handsfree() {
+    localStorage.setItem("my-voice-settings", JSON.stringify({ barge: true })); // off by default
+    const w = mount();
+    const ws = FakeSocket.all[0];
+    ready(ws);
+    $(w, ".handsfree").click();
+    await tick();
+    return { w, ws };
+  }
+
+  it("drops the rest of a text the user barged in on, even after the turn moves on", async () => {
+    const { ws } = await handsfree();
+    ws.push({ type: "speech", id: "a", kind: "voice", total: 3 });
+    ws.push(chunk("a", 0));
+    expect(played).toEqual(["a0"]);
+    for (let i = 0; i < 3; i++) onFrame(loud());              // barge in
+    expect(ws.sent.some((m) => m.type === "utterance_start")).toBe(true);
+    ws.push(chunk("a", 1));                                   // synthesized before the server heard
+    for (let i = 0; i < 11; i++) onFrame(quiet());
+    ws.push({ type: "user_final", text: "wait" });
+    ws.push(chunk("a", 2, true));                             // still the interrupted text
+    ws.push(chunk("b", 0));                                   // the answer to the barge-in
+    expect(played).toEqual(["a0", "b0"]);
+  });
+
+  it("drops the rest of a text when read-aloud is switched off, and plays new ones after", async () => {
+    const { w, ws } = await handsfree();
+    ws.push(chunk("a", 0));
+    const tts = $(w, ".tts") as HTMLInputElement;
+    tts.checked = false;
+    tts.dispatchEvent(new Event("change"));
+    ws.push(chunk("a", 1));
+    tts.checked = true;
+    tts.dispatchEvent(new Event("change"));
+    ws.push(chunk("a", 2, true));
+    ws.push(chunk("b", 0));
+    expect(played).toEqual(["a0", "b0"]);
+  });
+
+  it("keeps a new text that arrives while the user is talking, and plays it when they finish", async () => {
+    const { ws } = await handsfree();
+    onFrame(speech()); onFrame(speech());                     // the user starts talking, nothing playing
+    expect(ws.sent.some((m) => m.type === "utterance_start")).toBe(true);
+    ws.push({ type: "speech", id: "r", kind: "reply", total: 1, ref: "mv-1" });
+    ws.push({ ...chunk("r", 0, true), kind: "reply", ref: "mv-1" });   // a crew reply, made before they spoke
+    expect(played).toEqual([]);                               // held while they talk
+    for (let i = 0; i < 11; i++) onFrame(quiet());
+    expect(played).toEqual(["r0"]);
+  });
+
+  it("while the user barges in, drops the interrupted text but keeps a new one", async () => {
+    const { ws } = await handsfree();
+    ws.push(chunk("a", 0));
+    for (let i = 0; i < 3; i++) onFrame(loud());              // barge in
+    ws.push(chunk("a", 1));                                   // seen before: dropped
+    ws.push(chunk("n", 0, true));                             // new: held
+    expect(played).toEqual(["a0"]);
+    for (let i = 0; i < 11; i++) onFrame(quiet());
+    expect(played).toEqual(["a0", "n0"]);
+  });
+});
+
+describe("pause between chunks, with the real player", () => {
+  const started: string[] = [];
+  let audios: { onended: (() => void) | null }[] = [];
+  beforeEach(() => {
+    started.length = 0;
+    audios = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("Audio", class {
+      onended: (() => void) | null = null; onerror: (() => void) | null = null;
+      constructor(public src: string) {}
+      play() { started.push(this.src); audios.push(this); return Promise.resolve(); }
+      pause() {}
+    });
+    vi.stubGlobal("URL", { createObjectURL: (b: any) => b.name, revokeObjectURL() {} });
+    vi.stubGlobal("Blob", class { name: string; constructor(p: Uint8Array[]) { this.name = String.fromCharCode(...p[0]); } });
+    MyVoiceWidget.createPlayer = createPlayer;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("takes the join silence the server sends off the pause", () => {
+    const ws = (mount(), FakeSocket.all[0]);
+    ready(ws);
+    const audio = (seq: number) => ({ type: "audio", kind: "reply", id: "a", seq, total: 2, last: seq === 1,
+                                      pause_ms: 2000, join_silence_ms: 220, wav_b64: btoa(`a${seq}`), sample_rate: 24000 });
+    ws.push(audio(0));
+    ws.push(audio(1));
+    audios[0].onended!();
+    vi.advanceTimersByTime(1779);
+    expect(started).toEqual(["a0"]);
+    vi.advanceTimersByTime(1);
+    expect(started).toEqual(["a0", "a1"]);
+  });
+
+  it("a user who starts talking during a pause cuts off the rest of that text", async () => {
+    let onFrame!: (f: Float32Array) => void;
+    MyVoiceWidget.openMic = async (cb) => { onFrame = cb; return { close() {} }; };
+    const w = mount();
+    const ws = FakeSocket.all[0];
+    ready(ws);
+    const audio = (seq: number) => ({ type: "audio", kind: "reply", id: "a", seq, total: 3, last: seq === 2,
+                                      pause_ms: 2000, wav_b64: btoa(`a${seq}`), sample_rate: 24000 });
+    ws.push(audio(0));
+    expect(started).toEqual(["a0"]);
+    audios[0].onended!();                                    // a0 ends: the pause begins
+    ws.push(audio(1));                                       // a1 arrives and waits out the pause
+    $(w, ".handsfree").click();
+    await vi.advanceTimersByTimeAsync(0);
+    onFrame(new Float32Array(1600).fill(0.05)); onFrame(new Float32Array(1600).fill(0.05));
+    expect(ws.sent.some((m) => m.type === "utterance_start")).toBe(true);
+    for (let i = 0; i < 11; i++) onFrame(new Float32Array(1600));
+    await vi.advanceTimersByTimeAsync(5000);
+    ws.push(audio(2));
+    expect(started).toEqual(["a0"]);
   });
 });

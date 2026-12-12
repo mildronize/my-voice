@@ -34,6 +34,8 @@ def answer(payload):
         return "this is not json"
     if text == "stringly send":
         return dict(reply, draft="typed", send="false", final="false")
+    if text.startswith(("say:", "done:")):   # say these words; "done:" also closes the draft
+        return dict(reply, say=text.partition(":")[2], final=text.startswith("done:"))
     if text == "send it":
         reply["send"] = True
     elif text == "done":
@@ -60,12 +62,18 @@ def main():
             continue
         reply = answer(payload)
         text = reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
-        out({"type": "system", "subtype": "init", "session_id": str(uuid.uuid4())})
-        out({"type": "stream_event", "event": {"type": "message_start"}})
-        for i in range(0, len(text), 7):
-            out({"type": "stream_event", "event": {"type": "content_block_delta",
-                 "delta": {"type": "text_delta", "text": text[i:i + 7]}}})
-        out({"type": "result", "subtype": "success", "is_error": False, "result": text})
+        lines = [{"type": "system", "subtype": "init", "session_id": str(uuid.uuid4())},
+                 {"type": "stream_event", "event": {"type": "message_start"}}]
+        lines += [{"type": "stream_event", "event": {"type": "content_block_delta",
+                   "delta": {"type": "text_delta", "text": text[i:i + 7]}}} for i in range(0, len(text), 7)]
+        lines.append({"type": "result", "subtype": "success", "is_error": False, "result": text})
+        if str(payload.get("text", "")).startswith("done:"):
+            # the whole turn in one write: my-voice reads it without yielding between lines
+            sys.stdout.write("".join(json.dumps(x) + "\n" for x in lines))
+            sys.stdout.flush()
+        else:
+            for x in lines:
+                out(x)
     return 0
 
 

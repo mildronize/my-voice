@@ -21,7 +21,7 @@ def secret_file(path: Path, value: str) -> Path:
 class World:
     """A real config file on disk, loaded by the production loader, with fake engines/claude/plugin."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, tts_options: str = ""):
         self.root = root
         self.plugin_dir = root / "plugin"
         self.plugin_dir.mkdir()
@@ -38,6 +38,7 @@ class World:
             f'[server]\ncors_origins = ["{ORIGIN}"]\ndata_dir = "{root / "data"}"\n'
             '[stt]\nengine = "fake"\nmodel = "fake-stt"\n'
             '[tts]\nengine = "fake"\nmodel = "fake-tts"\ndefault_voice = "fake_a"\n'
+            f'{tts_options}\n'
             f'[[consumers]]\nname = "typ-fleet"\napi_key_file = "{api}"\nmanifest = "{manifest}"\n'
             f'[[consumers]]\nname = "plain"\napi_key_file = "{other}"\n')
 

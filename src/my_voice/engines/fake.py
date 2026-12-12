@@ -1,5 +1,7 @@
 """Engines that need no models. The fake STT "hears" PCM bytes that are UTF-8 text; any
 other audio becomes `options.text`."""
+import time
+
 import numpy as np
 
 from ..config import EngineConfig
@@ -51,10 +53,15 @@ class FakeTts:
         self.model = cfg.model
         self.default_voice = cfg.default_voice or "fake_a"
         self.seconds = float(cfg.options.get("seconds", 0.1))
+        self.delay = float(cfg.options.get("delay", 0))   # seconds each synth call takes
+        self.texts: list[str] = []                         # what it was asked to say, in order
 
     def voices(self):
         return [Voice("fake_a", "Fake A", "th", "female"), Voice("fake_b", "Fake B", "th", "male")]
 
     def synth(self, text, voice, speed):
+        self.texts.append(text)
+        if self.delay:
+            time.sleep(self.delay)
         t = np.arange(int(self.sample_rate * self.seconds / speed)) / self.sample_rate
         return (0.05 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .auth import read_secret
+from .chunking import Chunking
 from .plugins.manifest import Manifest, load_manifest
 
 
@@ -47,6 +48,24 @@ class Config:
     retention: Retention
     consumers: dict[str, Consumer]
     claude_model: str | None = None
+    tts_chunking: Chunking = Chunking()
+    tts_pause_ms: int = 0
+    tts_join_silence_ms: int = 220
+
+
+def _whole(name: str, low: int, high: int):
+    def check(value) -> int:
+        if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+            raise ValueError(f"{name} must be a whole number from {low} to {high}")
+        return value
+    return check
+
+
+# Silence the widget keeps between two chunks of one spoken text.
+pause_ms = _whole("pause_ms", 0, 5000)
+# Silence the voice itself already leaves at each join (end of one chunk + start of the next),
+# taken off the pause. 220: wayu f_elderly_low measured 197-248 ms per join.
+join_silence_ms = _whole("join_silence_ms", 0, 2000)
 
 
 def _engine(data: dict, section: str) -> EngineConfig:
@@ -58,6 +77,13 @@ def _engine(data: dict, section: str) -> EngineConfig:
         model = str(Path(model).expanduser())
     return EngineConfig(engine=d["engine"], model=model, device=d.get("device", "cpu"),
                         options=d.get("options", {}), default_voice=d.get("default_voice"))
+
+
+def _option(options: dict, name: str, default, check):
+    try:
+        return check(options.get(name, default))
+    except ValueError as e:
+        raise ValueError(f"[tts] options.{e}") from None
 
 
 def load_config(path: str | Path) -> Config:
@@ -79,10 +105,14 @@ def load_config(path: str | Path) -> Config:
     origins = server.get("cors_origins", [])
     if "*" in origins:
         raise ValueError("[server] cors_origins must list real origins, not '*'")
+    tts = _engine(data, "tts")
     return Config(
         listen=[Listener(**x) for x in server.get("listen", [{}])],
         cors_origins=[o.rstrip("/") for o in origins],
         data_dir=Path(server.get("data_dir", "~/.local/share/my-voice")).expanduser(),
-        stt=_engine(data, "stt"), tts=_engine(data, "tts"), retention=retention, consumers=consumers,
+        stt=_engine(data, "stt"), tts=tts, retention=retention, consumers=consumers,
         claude_model=data.get("driver", {}).get("claude-code", {}).get("model"),
+        tts_chunking=Chunking.from_options(tts.options),
+        tts_pause_ms=_option(tts.options, "pause_ms", 0, pause_ms),
+        tts_join_silence_ms=_option(tts.options, "join_silence_ms", 220, join_silence_ms),
     )
