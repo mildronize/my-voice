@@ -294,7 +294,7 @@ All return at once (`voices()` returns a promise). A refused call raises `voice-
 | `readInstead()` | State E "Read it instead": as `stopSpeaking`, and sends `speech_cancel {id}` so the server stops synthesizing that text. Reason `read-instead`. |
 | `stopWaiting()` | State D "Stop waiting": the widget leaves `waiting` and listens again. The server is not told; the reply, when it comes, is still shown and spoken. |
 | `send()` / `final()` | `POST .../send` / `.../final`, as the old buttons. |
-| `replay({id?, text})` | Plays the cached audio of `id` if all its chunks are cached, else synthesizes `text` with `POST /v1/tts` using the session's voice and speed. Refused (`not-owner`) on an observer. |
+| `replay({id?, text})` | Plays the cached audio of `id` if all its chunks are cached, else synthesizes `text` with `POST /v1/tts` using the session's voice and speed. Plays even with read-aloud off (an explicit act). Refused (`not-owner`) on an observer. |
 | `takeover()` | "Use it here": sends `claim`. |
 | `setVoice(partial)` | Any of `voice, speed, tts_enabled, pause_ms, barge, handsfree`. Sent as `set_voice`; `voice-settings` with `saved: true` follows only when the server confirms. |
 | `voices()` | `GET /v1/voices` -> `{default, voices}`. |
