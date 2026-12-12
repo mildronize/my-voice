@@ -28,6 +28,8 @@ export class MyVoiceWidget extends HTMLElement {
   private waiting = false; // an utterance was sent and its turn has not ended
   private heard = false; // ...and its user_final has arrived
   private hushed = false; // the user interrupted: drop audio of the old turn
+  private heardIds = new Set<string>(); // texts with a chunk received since the last interruption
+  private interrupted = new Set<string>(); // texts cut off by the user: their later chunks are dropped
   private queued = false;
   private settings: Settings = {}; // what the user chose in this browser
   private stored: Settings = {}; // what the session has, possibly chosen in another one
@@ -56,7 +58,10 @@ export class MyVoiceWidget extends HTMLElement {
     });
     this.el<HTMLInputElement>(".tts").addEventListener("change", (e) => {
       const on = (e.target as HTMLInputElement).checked;
-      if (!on) this.player.stop();
+      if (!on) {
+        this.player.stop();
+        this.interruptSpeech();
+      }
       this.voiceSetting({ tts_enabled: on });
     });
     this.el<HTMLSelectElement>(".voice").addEventListener("change", (e) =>
@@ -158,7 +163,8 @@ export class MyVoiceWidget extends HTMLElement {
         if (m.kind !== "reply") this.line(m.kind === "notice" ? "notice" : "voice", m.text);
         break;
       case "audio":
-        if (this.hushed || !this.el<HTMLInputElement>(".tts").checked) break;
+        if (this.dropAudio(m)) break;
+        if (m.id) this.heardIds.add(m.id);
         this.player.play(m.wav_b64);
         if (this.player.playing && this.vad.phase !== "speech" && this.handsfree) this.vad.reset("speaking");
         break;
@@ -188,6 +194,23 @@ export class MyVoiceWidget extends HTMLElement {
         this.fail(m.message);
         break;
     }
+  }
+
+  // ---- which speech is no longer wanted. One place, so what happens to it can change here.
+  /** The user cut off what was being said: no later chunk of those texts may play. */
+  private interruptSpeech() {
+    for (const id of this.heardIds) this.interrupted.add(id);
+    this.heardIds.clear();
+    for (const id of this.interrupted) {
+      if (this.interrupted.size <= 200) break;
+      this.interrupted.delete(id); // oldest first; a text that old has long finished
+    }
+  }
+
+  private dropAudio(m: { id?: string }): boolean {
+    if (!this.el<HTMLInputElement>(".tts").checked) return true;
+    if (m.id && this.interrupted.has(m.id)) return true;
+    return this.hushed;
   }
 
   private history(turn: { kind: string; text: string }) {
@@ -376,6 +399,7 @@ export class MyVoiceWidget extends HTMLElement {
       return false;
     }
     this.hushed = true;
+    this.interruptSpeech();
     this.player.hold(); // a reply that arrives now waits until the user has finished
     for (const f of preroll) this.client.send(toPcm16(f));
     return true;

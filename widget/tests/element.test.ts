@@ -247,3 +247,69 @@ describe("<my-voice-widget>", () => {
     idle();
   });
 });
+
+describe("speech in chunks", () => {
+  // A player that holds like the real one: queued while held, played on release, dropped on stop.
+  let played: string[];
+  let onFrame: (f: Float32Array) => void;
+  const loud = () => new Float32Array(1600).fill(0.3);
+  const quiet = () => new Float32Array(1600);
+  const chunk = (id: string, seq: number, last = false) =>
+    ({ type: "audio", kind: "voice", id, seq, total: 3, last, wav_b64: `${id}${seq}`, sample_rate: 24000 });
+
+  beforeEach(() => {
+    played = [];
+    MyVoiceWidget.openMic = async (cb) => { onFrame = cb; return { close() {} }; };
+    MyVoiceWidget.createPlayer = () => {
+      const queue: string[] = [];
+      let playing = false;
+      const p = {
+        held: false,
+        get playing() { return playing; },
+        play(b: string) { if (p.held) queue.push(b); else { playing = true; played.push(b); } },
+        stop() { queue.length = 0; playing = false; },
+        hold() { p.held = true; },
+        release() { p.held = false; played.push(...queue.splice(0)); },
+      };
+      return p;
+    };
+  });
+
+  async function handsfree() {
+    const w = mount();
+    const ws = FakeSocket.all[0];
+    ready(ws);
+    $(w, ".handsfree").click();
+    await tick();
+    return { w, ws };
+  }
+
+  it("drops the rest of a text the user barged in on, even after the turn moves on", async () => {
+    const { ws } = await handsfree();
+    ws.push({ type: "speech", id: "a", kind: "voice", total: 3 });
+    ws.push(chunk("a", 0));
+    expect(played).toEqual(["a0"]);
+    for (let i = 0; i < 3; i++) onFrame(loud());              // barge in
+    expect(ws.sent.some((m) => m.type === "utterance_start")).toBe(true);
+    ws.push(chunk("a", 1));                                   // synthesized before the server heard
+    for (let i = 0; i < 11; i++) onFrame(quiet());
+    ws.push({ type: "user_final", text: "wait" });
+    ws.push(chunk("a", 2, true));                             // still the interrupted text
+    ws.push(chunk("b", 0));                                   // the answer to the barge-in
+    expect(played).toEqual(["a0", "b0"]);
+  });
+
+  it("drops the rest of a text when read-aloud is switched off, and plays new ones after", async () => {
+    const { w, ws } = await handsfree();
+    ws.push(chunk("a", 0));
+    const tts = $(w, ".tts") as HTMLInputElement;
+    tts.checked = false;
+    tts.dispatchEvent(new Event("change"));
+    ws.push(chunk("a", 1));
+    tts.checked = true;
+    tts.dispatchEvent(new Event("change"));
+    ws.push(chunk("a", 2, true));
+    ws.push(chunk("b", 0));
+    expect(played).toEqual(["a0", "b0"]);
+  });
+});
