@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .auth import read_secret
+from .chunking import Chunking
 from .plugins.manifest import Manifest, load_manifest
 
 
@@ -47,6 +48,7 @@ class Config:
     retention: Retention
     consumers: dict[str, Consumer]
     claude_model: str | None = None
+    tts_chunking: Chunking = Chunking()
 
 
 def _engine(data: dict, section: str) -> EngineConfig:
@@ -79,10 +81,12 @@ def load_config(path: str | Path) -> Config:
     origins = server.get("cors_origins", [])
     if "*" in origins:
         raise ValueError("[server] cors_origins must list real origins, not '*'")
+    tts = _engine(data, "tts")
     return Config(
         listen=[Listener(**x) for x in server.get("listen", [{}])],
         cors_origins=[o.rstrip("/") for o in origins],
         data_dir=Path(server.get("data_dir", "~/.local/share/my-voice")).expanduser(),
-        stt=_engine(data, "stt"), tts=_engine(data, "tts"), retention=retention, consumers=consumers,
+        stt=_engine(data, "stt"), tts=tts, retention=retention, consumers=consumers,
         claude_model=data.get("driver", {}).get("claude-code", {}).get("model"),
+        tts_chunking=Chunking.from_options(tts.options),
     )

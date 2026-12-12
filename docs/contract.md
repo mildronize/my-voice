@@ -33,7 +33,8 @@ engine = "wayu"       # | "fake"
 model = "/path/or/hf-id"
 device = "cpu"
 default_voice = "f_elderly_low"
-options = {}
+options = {}          # threads = 2; chunk = "sentence" (default) | "whitespace" | "off",
+                      # max_chars = 200, first_chars = 80 (speech is cut into chunks, section 6)
 [retention]
 sent_days = 7
 unsent_days = 2
@@ -122,7 +123,15 @@ Server -> client:
   (only those that were set), so a browser with no settings of its own shows what the session will do
 - `partial {text}` live STT; `user_final {text}`
 - `draft {version, text}`
-- `say {text, kind: "voice"|"reply"|"notice"}` then, if TTS is on, `audio {kind, wav_b64, sample_rate}`
+- `say {text, kind: "voice"|"reply"|"notice"}` then, if TTS is on, `speech {id, kind, total, ref?}` and
+  `total` messages `audio {id, kind, total, ref?, seq, last, wav_b64, sample_rate}`. The text is cut into
+  `total` chunks (`[tts] options.chunk`); each chunk's `audio` is sent as soon as it is synthesized, so
+  chunk 0 can play while chunk 1 is made. `id` is one per spoken text, `seq` counts from 0 and `last` is
+  true on the final chunk. `speech` comes before any of its chunks, so a client can show "preparing
+  1 of N". A session's texts never interleave: all of one text's chunks go out before the next text's
+  `speech`. `ref` is the reply's ref on speech of a target reply (`kind: "reply"`, or the notice
+  spoken for a reply with no usable text). If the client leaves or TTS is turned off mid-text, the
+  remaining chunks are not sent, so `last` may never arrive. `POST /v1/tts` still returns the whole text.
 - `state {state, mode, profile_used}`
 - `sent {ref, draft_version}`
 - `reply {ref, raw, spoken, source}`

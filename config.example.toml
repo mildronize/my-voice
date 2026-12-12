@@ -22,7 +22,11 @@ engine = "wayu"                 # or "fake"
 model = "~/.local/share/my-voice/models/tts"   # local folder or wayu-ai/wayu-paxa-tts-edge
 device = "cpu"
 default_voice = "f_elderly_low"
-options = {}
+# chunk: cut replies for speech so the first part plays while the rest is synthesized.
+# "sentence" (default) breaks after . ! ? … and line breaks, then at spaces inside a long
+# sentence; "whitespace" breaks at spaces only; "off" speaks each text as one piece.
+# first_chars caps the first chunk (faster first audio), max_chars the others.
+options = {}   # e.g. { threads = 2, chunk = "sentence", max_chars = 200, first_chars = 80 }
 
 [retention]
 sent_days = 7                   # a sent draft is deleted this long after sending

@@ -70,6 +70,7 @@ class Core:
         self.stt = self.tts = self.store = None
         self.stt_lock, self.tts_lock = threading.Lock(), threading.Lock()
         self._locks = defaultdict(asyncio.Lock)        # one per session: turns, send, final, replies
+        self._speech_tail: dict[str, asyncio.Future] = {}  # per session: done when its last text is spoken
         self._agent_locks = defaultdict(asyncio.Lock)
         self._agents: dict[str, Agent] = {}
         self._subscribers: dict[str, set[asyncio.Queue]] = defaultdict(set)
@@ -203,22 +204,51 @@ class Core:
         with self.tts_lock:
             return wav_bytes(self.tts.synth(text, voice, speed), self.tts.sample_rate)
 
-    async def _audio(self, sid, text: str, kind: str):
-        voice, speed, enabled = self.voice_settings(self.session(sid))
-        if not enabled or not text.strip() or not self._subscribers.get(sid):
-            return
-        try:
-            wav = await asyncio.to_thread(self.synth, text, voice, speed)
-        except Exception:
-            log.exception("tts failed")
-            self.publish(sid, {"type": "error", "message": "text to speech failed"})
-            return
-        self.publish(sid, {"type": "audio", "kind": kind, "wav_b64": base64.b64encode(wav).decode(),
-                           "sample_rate": self.tts.sample_rate})
+    def _listening(self, sid) -> bool:
+        return bool(self._subscribers.get(sid)) and self.voice_settings(self.session(sid))[2]
 
-    async def _notice(self, sid, text: str):
+    def _audio(self, sid, text: str, kind: str, ref: str | None = None):
+        """Speak `text`: a `speech` message announcing how many chunks it has, then one `audio`
+        message per chunk with the same id, each sent as soon as it is synthesized. `ref` ties a
+        reply's speech to the reply. Returns a coroutine that must be awaited or run as a task.
+
+        A session's texts go out whole and in the order `_audio` was called. The place in line is
+        taken here, at the call, not when the coroutine first runs: a task created earlier may
+        start after a text that is awaited directly, and must still be spoken first."""
+        before = self._speech_tail.get(sid)
+        done = self._speech_tail[sid] = asyncio.get_running_loop().create_future()
+        return self._speak(sid, text, kind, ref, before, done)
+
+    async def _speak(self, sid, text, kind, ref, before: asyncio.Future | None, done: asyncio.Future):
+        try:
+            if before is not None:
+                await asyncio.shield(before)
+            voice, speed, _ = self.voice_settings(self.session(sid))
+            if not text.strip() or not self._listening(sid):
+                return
+            chunks = self.config.tts_chunking.split(text)
+            about = {"id": uuid.uuid4().hex, "kind": kind, "total": len(chunks)} | ({"ref": ref} if ref else {})
+            self.publish(sid, {"type": "speech", **about})
+            for seq, chunk in enumerate(chunks):
+                if seq and not self._listening(sid):   # left, or turned speech off, mid-text
+                    return
+                try:
+                    wav = await asyncio.to_thread(self.synth, chunk, voice, speed)
+                except Exception:
+                    log.exception("tts failed")
+                    self.publish(sid, {"type": "error", "message": "text to speech failed"})
+                    return
+                self.publish(sid, {"type": "audio", **about, "wav_b64": base64.b64encode(wav).decode(),
+                                   "sample_rate": self.tts.sample_rate, "seq": seq,
+                                   "last": seq == len(chunks) - 1})
+        finally:
+            done.set_result(None)
+            if self._speech_tail.get(sid) is done:
+                del self._speech_tail[sid]
+
+    async def _notice(self, sid, text: str, ref: str | None = None):
         self.publish(sid, {"type": "say", "text": text, "kind": "notice"})
-        await self._audio(sid, text, "notice")
+        await self._audio(sid, text, "notice", ref)
 
     def set_mode(self, sid, mode: str):
         s = self.session(sid)
@@ -467,7 +497,7 @@ class Core:
                 self.publish(sid, {"type": "say", "text": spoken, "kind": kind})
             self.publish(sid, {"type": "reply", "ref": ref, "raw": raw, "spoken": spoken, "source": source})
             if spoken:
-                await self._audio(sid, spoken, kind)
+                await self._audio(sid, spoken, kind, ref)
             elif mode != "dictate":
-                await self._notice(sid, NOT_SUMMARISED)
+                await self._notice(sid, NOT_SUMMARISED, ref)
             self.publish(sid, self.state_message(sid))
