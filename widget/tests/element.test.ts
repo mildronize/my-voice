@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MyVoiceWidget } from "../src/index";
+import { createPlayer } from "../src/audio";
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -334,5 +335,47 @@ describe("speech in chunks", () => {
     expect(played).toEqual(["a0"]);
     for (let i = 0; i < 11; i++) onFrame(quiet());
     expect(played).toEqual(["a0", "n0"]);
+  });
+});
+
+describe("pause between chunks, with the real player", () => {
+  const started: string[] = [];
+  let audios: { onended: (() => void) | null }[] = [];
+  beforeEach(() => {
+    started.length = 0;
+    audios = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("Audio", class {
+      onended: (() => void) | null = null; onerror: (() => void) | null = null;
+      constructor(public src: string) {}
+      play() { started.push(this.src); audios.push(this); return Promise.resolve(); }
+      pause() {}
+    });
+    vi.stubGlobal("URL", { createObjectURL: (b: any) => b.name, revokeObjectURL() {} });
+    vi.stubGlobal("Blob", class { name: string; constructor(p: Uint8Array[]) { this.name = String.fromCharCode(...p[0]); } });
+    MyVoiceWidget.createPlayer = createPlayer;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("a user who starts talking during a pause cuts off the rest of that text", async () => {
+    let onFrame!: (f: Float32Array) => void;
+    MyVoiceWidget.openMic = async (cb) => { onFrame = cb; return { close() {} }; };
+    const w = mount();
+    const ws = FakeSocket.all[0];
+    ready(ws);
+    const audio = (seq: number) => ({ type: "audio", kind: "reply", id: "a", seq, total: 3, last: seq === 2,
+                                      pause_ms: 2000, wav_b64: btoa(`a${seq}`), sample_rate: 24000 });
+    ws.push(audio(0));
+    expect(started).toEqual(["a0"]);
+    audios[0].onended!();                                    // a0 ends: the pause begins
+    ws.push(audio(1));                                       // a1 arrives and waits out the pause
+    $(w, ".handsfree").click();
+    await vi.advanceTimersByTimeAsync(0);
+    onFrame(new Float32Array(1600).fill(0.05)); onFrame(new Float32Array(1600).fill(0.05));
+    expect(ws.sent.some((m) => m.type === "utterance_start")).toBe(true);
+    for (let i = 0; i < 11; i++) onFrame(new Float32Array(1600));
+    await vi.advanceTimersByTimeAsync(5000);
+    ws.push(audio(2));
+    expect(started).toEqual(["a0"]);
   });
 });

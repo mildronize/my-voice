@@ -34,7 +34,8 @@ model = "/path/or/hf-id"
 device = "cpu"
 default_voice = "f_elderly_low"
 options = {}          # threads = 2; chunk = "sentence" (default) | "whitespace" | "off",
-                      # max_chars = 200, first_chars = 80 (speech is cut into chunks, section 6)
+                      # max_chars = 200, first_chars = 80 (speech is cut into chunks, section 6),
+                      # pause_ms = 0 (0..5000, silence between chunks of one text, section 6)
 [retention]
 sent_days = 7
 unsent_days = 2
@@ -116,15 +117,16 @@ First message from client: `{"type":"auth","token":"..."}`. Close 4401 on failur
 
 Client -> server (JSON text unless noted):
 `utterance_start`; binary frames = PCM s16le 16 kHz mono; `utterance_end`;
-`set_mode {mode}`; `set_voice {voice?, speed?, tts_enabled?}`.
+`set_mode {mode}`; `set_voice {voice?, speed?, tts_enabled?, pause_ms?}` (`pause_ms` a whole number
+0..5000; out of range is an `error`).
 
 Server -> client:
-- `ready {session, draft, turns}`; `session.voice_settings` holds the stored `voice`, `speed` and `tts_enabled`
+- `ready {session, draft, turns}`; `session.voice_settings` holds the stored `voice`, `speed`, `tts_enabled` and `pause_ms`
   (only those that were set), so a browser with no settings of its own shows what the session will do
 - `partial {text}` live STT; `user_final {text}`
 - `draft {version, text}`
-- `say {text, kind: "voice"|"reply"|"notice"}` then, if TTS is on, `speech {id, kind, total, ref?}` and
-  `total` messages `audio {id, kind, total, ref?, seq, last, wav_b64, sample_rate}`. The text is cut into
+- `say {text, kind: "voice"|"reply"|"notice"}` then, if TTS is on, `speech {id, kind, total, pause_ms, ref?}`
+  and `total` messages `audio {id, kind, total, pause_ms, ref?, seq, last, wav_b64, sample_rate}`. The text is cut into
   `total` chunks (`[tts] options.chunk`); each chunk's `audio` is sent as soon as it is synthesized, so
   chunk 0 can play while chunk 1 is made. `id` is one per spoken text, `seq` counts from 0 and `last` is
   true on the final chunk. `speech` comes before any of its chunks, so a client can show "preparing
@@ -132,6 +134,13 @@ Server -> client:
   `speech`. `ref` is the reply's ref on speech of a target reply (`kind: "reply"`, or the notice
   spoken for a reply with no usable text). If the client leaves or TTS is turned off mid-text, the
   remaining chunks are not sent, so `last` may never arrive. `POST /v1/tts` still returns the whole text.
+  `pause_ms` is the session's `set_voice` value, else `[tts] options.pause_ms`. The widget's player
+  starts chunk n+1 of the same `id` when both `pause_ms` have passed since chunk n stopped playing and
+  chunk n+1 has arrived: the pause overlaps synthesis and is never added to it (pause 2 s, chunk ready
+  3 s after: it plays at 3 s). No pause after `last` or before a different text. The audio itself is
+  not trimmed, so between chunks the listener hears the synthesizer's own edge silence (wayu: about
+  0.3-0.45 s per join) plus `pause_ms`. Stopping, barge-in, the user starting to talk and turning
+  read-aloud off cancel a pause in progress.
 - `state {state, mode, profile_used}`
 - `sent {ref, draft_version}`
 - `reply {ref, raw, spoken, source}`

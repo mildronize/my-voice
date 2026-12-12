@@ -16,7 +16,7 @@ import numpy as np
 
 from . import prompt, retention
 from .auth import TOKEN_TTL, mint_token, token_hash
-from .config import Config, Consumer
+from .config import Config, Consumer, pause_ms
 from .drivers.claude_code import ClaudeProcess, DriverError, DriverExited
 from .engines import load_stt, load_tts
 from .plugins.mcp_client import Context, Plugin, PluginError
@@ -155,7 +155,7 @@ class Core:
         # voice_settings also records the TTS engine and model path, which stay private
         stored = session["voice_settings"]
         return {k: session[k] for k in SESSION_PUBLIC} | {
-            "voice_settings": {k: stored[k] for k in ("voice", "speed", "tts_enabled") if k in stored}}
+            "voice_settings": {k: stored[k] for k in ("voice", "speed", "tts_enabled", "pause_ms") if k in stored}}
 
     def draft(self, sid) -> dict | None:
         d = self.store.current_draft(sid)
@@ -223,11 +223,14 @@ class Core:
         try:
             if before is not None:
                 await asyncio.shield(before)
-            voice, speed, _ = self.voice_settings(self.session(sid))
+            session = self.session(sid)
+            voice, speed, _ = self.voice_settings(session)
             if not text.strip() or not self._listening(sid):
                 return
             chunks = self.config.tts_chunking.split(text)
-            about = {"id": uuid.uuid4().hex, "kind": kind, "total": len(chunks)} | ({"ref": ref} if ref else {})
+            pause = session["voice_settings"].get("pause_ms", self.config.tts_pause_ms)
+            about = {"id": uuid.uuid4().hex, "kind": kind, "total": len(chunks), "pause_ms": pause} | \
+                ({"ref": ref} if ref else {})
             self.publish(sid, {"type": "speech", **about})
             for seq, chunk in enumerate(chunks):
                 if seq and not self._listening(sid):   # left, or turned speech off, mid-text
@@ -259,7 +262,7 @@ class Core:
         self.store.update_session(sid, mode=mode, updated_at=int(self.clock()))
         self.publish(sid, self.state_message(sid))
 
-    def set_voice(self, sid, voice=None, speed=None, tts_enabled=None):
+    def set_voice(self, sid, voice=None, speed=None, tts_enabled=None, pause=None):
         settings = dict(self.session(sid)["voice_settings"])
         if voice is not None:
             if voice not in {v.id for v in self.tts.voices()}:
@@ -271,6 +274,11 @@ class Core:
             settings["speed"] = float(speed)
         if tts_enabled is not None:
             settings["tts_enabled"] = tts_enabled is True
+        if pause is not None:
+            try:
+                settings["pause_ms"] = pause_ms(pause)
+            except ValueError as e:
+                raise ConversationError(400, str(e)) from None
         settings.update(tts_engine=self.tts.id, tts_model=self.tts.model)
         self.store.update_session(sid, voice_settings=settings)
 

@@ -25,7 +25,7 @@ def check_one_text(messages, text, kind, ref=None):
     assert len(chunks) > 1
     say, announce, *audio = messages
     assert say == {"type": "say", "text": text, "kind": kind}
-    about = {"id": announce["id"], "kind": kind, "total": len(chunks)} | ({"ref": ref} if ref else {})
+    about = {"id": announce["id"], "kind": kind, "total": len(chunks), "pause_ms": 0} | ({"ref": ref} if ref else {})
     assert announce == {"type": "speech", **about} and announce["id"]
     assert [{k: m[k] for k in (*about, "seq", "last")} for m in audio] == \
         [{**about, "seq": i, "last": i == len(chunks) - 1} for i in range(len(chunks))]
@@ -81,3 +81,40 @@ def test_turning_speech_off_stops_the_rest_of_a_text(client, connect):
     audio = of(v.seen, "audio")
     assert first.get("total") == len(split(LONG, "whitespace", 20, 10)) >= 5
     assert 1 <= len(audio) <= 2 and not audio[-1]["last"]
+
+
+# ---- a pause between the chunks of one text: chosen on the server, kept by the widget's player
+
+def test_pause_defaults_to_none_and_is_sent_with_every_chunk(client, connect):
+    sid, token, _ = new_session(client, mode="talk-through")
+    with connect(sid, token) as v:
+        turn = v.say_utterance("say:" + LONG)
+    said = [m for m in turn if m["type"] in ("speech", "audio")]
+    assert len(said) > 2 and all(m["pause_ms"] == 0 for m in said)
+
+
+@pytest.mark.parametrize("world", ["0, pause_ms = 700"], indirect=True)
+def test_the_configured_pause_and_a_sessions_own(client, connect):
+    sid, token, _ = new_session(client, mode="talk-through")
+    with connect(sid, token) as v:
+        assert v.ready["session"]["voice_settings"] == {}
+        first = v.say_utterance("say:" + LONG)
+        v.ws.send_json({"type": "set_voice", "pause_ms": 9000})
+        v.ws.send_json({"type": "set_voice", "pause_ms": 1500})
+        second = v.say_utterance("say:" + LONG)
+    assert {"type": "error", "message": "pause_ms must be a whole number from 0 to 5000"} in v.seen
+    assert {m["pause_ms"] for m in first if m["type"] in ("speech", "audio")} == {700}
+    assert {m["pause_ms"] for m in second if m["type"] in ("speech", "audio")} == {1500}
+    with connect(sid, token) as v:
+        assert v.ready["session"]["voice_settings"] == {"pause_ms": 1500}
+
+
+@pytest.mark.parametrize("bad", ["-1", "5001", '"500"', "true", "1.5"])
+def test_a_bad_configured_pause_is_refused_at_startup(tmp_path, bad):
+    from my_voice.config import load_config
+    world = World(tmp_path, f"options = {{ pause_ms = {bad} }}")
+    with pytest.raises(ValueError, match="pause_ms"):
+        load_config(world.config_path)
+    (tmp_path / "ok").mkdir()
+    ok = World(tmp_path / "ok", "options = { pause_ms = 5000 }")
+    assert load_config(ok.config_path).tts_pause_ms == 5000

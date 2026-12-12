@@ -97,7 +97,8 @@ async def _receive(ws: WebSocket, core: Core, sid: str, queue: asyncio.Queue):
             elif kind == "set_mode":
                 core.set_mode(sid, data.get("mode"))
             elif kind == "set_voice":
-                core.set_voice(sid, data.get("voice"), data.get("speed"), data.get("tts_enabled"))
+                core.set_voice(sid, data.get("voice"), data.get("speed"), data.get("tts_enabled"),
+                               data.get("pause_ms"))
             else:
                 fail("unknown message")
         except ConversationError as e:

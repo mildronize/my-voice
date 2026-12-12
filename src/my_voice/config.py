@@ -49,6 +49,17 @@ class Config:
     consumers: dict[str, Consumer]
     claude_model: str | None = None
     tts_chunking: Chunking = Chunking()
+    tts_pause_ms: int = 0
+
+
+PAUSE_MS = (0, 5000)
+
+
+def pause_ms(value) -> int:
+    """Silence the widget keeps between two chunks of one spoken text; raises ValueError."""
+    if not isinstance(value, int) or isinstance(value, bool) or not PAUSE_MS[0] <= value <= PAUSE_MS[1]:
+        raise ValueError(f"pause_ms must be a whole number from {PAUSE_MS[0]} to {PAUSE_MS[1]}")
+    return value
 
 
 def _engine(data: dict, section: str) -> EngineConfig:
@@ -60,6 +71,13 @@ def _engine(data: dict, section: str) -> EngineConfig:
         model = str(Path(model).expanduser())
     return EngineConfig(engine=d["engine"], model=model, device=d.get("device", "cpu"),
                         options=d.get("options", {}), default_voice=d.get("default_voice"))
+
+
+def _option(options: dict, name: str, default, check):
+    try:
+        return check(options.get(name, default))
+    except ValueError as e:
+        raise ValueError(f"[tts] options.{e}") from None
 
 
 def load_config(path: str | Path) -> Config:
@@ -89,4 +107,5 @@ def load_config(path: str | Path) -> Config:
         stt=_engine(data, "stt"), tts=tts, retention=retention, consumers=consumers,
         claude_model=data.get("driver", {}).get("claude-code", {}).get("model"),
         tts_chunking=Chunking.from_options(tts.options),
+        tts_pause_ms=_option(tts.options, "pause_ms", 0, pause_ms),
     )

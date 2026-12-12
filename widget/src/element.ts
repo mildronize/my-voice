@@ -165,7 +165,7 @@ export class MyVoiceWidget extends HTMLElement {
       case "audio":
         if (this.dropAudio(m)) break;
         if (m.id) this.heardIds.add(m.id);
-        this.player.play(m.wav_b64);
+        this.player.play(m.wav_b64, { id: m.id, pause: m.pause_ms, last: m.last });
         if (this.player.playing && this.vad.phase !== "speech" && this.handsfree) this.vad.reset("speaking");
         break;
       case "state":
@@ -199,6 +199,7 @@ export class MyVoiceWidget extends HTMLElement {
   // ---- which speech is no longer wanted. One place, so what happens to it can change here.
   /** The user cut off what was being said: no later chunk of those texts may play. */
   private interruptSpeech() {
+    this.player.stop(); // what is queued or waiting out a pause was received before: it is cut off too
     for (const id of this.heardIds) this.interrupted.add(id);
     this.heardIds.clear();
     for (const id of this.interrupted) {

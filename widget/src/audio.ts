@@ -71,20 +71,34 @@ export async function openMic(onFrame: (frame: Float32Array) => void): Promise<M
   };
 }
 
+export interface Chunk {
+  /** The spoken text this chunk belongs to. */
+  id?: string;
+  /** Silence to keep after this chunk, before the next chunk of the same text. */
+  pause?: number;
+  /** The final chunk of its text: no pause after it. */
+  last?: boolean;
+}
+
 export interface Player {
   readonly playing: boolean;
   held: boolean;
-  play(wavBase64: string): void;
+  play(wavBase64: string, chunk?: Chunk): void;
   stop(): void;
   /** Queue without playing (the user is talking), until release(). */
   hold(): void;
   release(): void;
 }
 
+/** Plays in arrival order. Between two chunks of one text it keeps `pause` ms of silence counted
+ * from the end of the first: the next chunk starts when the pause is over AND it has arrived,
+ * so a chunk that is still being synthesized is not delayed further. A different text does not
+ * wait. No onIdle during a pause: the text is not over. */
 export function createPlayer(onIdle: () => void): Player {
-  const queue: string[] = [];
+  const queue: { wav: string; chunk: Chunk }[] = [];
   let current: HTMLAudioElement | null = null;
   let url = "";
+  let pausing: { id: string; timer: ReturnType<typeof setTimeout> } | null = null;
   const clear = () => {
     if (current) {
       current.onended = current.onerror = null;
@@ -93,15 +107,36 @@ export function createPlayer(onIdle: () => void): Player {
       URL.revokeObjectURL(url);
     }
   };
+  const endPause = () => {
+    if (pausing) clearTimeout(pausing.timer);
+    pausing = null;
+  };
   const next = () => {
     if (current || player.held) return;
-    const wav = queue.shift();
-    if (wav === undefined) return;
-    const bytes = Uint8Array.from(atob(wav), (c) => c.charCodeAt(0));
+    if (pausing) {
+      if (queue.length === 0 || queue[0].chunk.id === pausing.id) return; // wait for the pause
+      endPause(); // a new text does not wait
+    }
+    const item = queue.shift();
+    if (item === undefined) return;
+    const bytes = Uint8Array.from(atob(item.wav), (c) => c.charCodeAt(0));
     url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
     current = new Audio(url);
     const done = () => {
       clear();
+      const { id, pause, last } = item.chunk;
+      if (id && pause && pause > 0 && !last) {
+        pausing = {
+          id,
+          timer: setTimeout(() => {
+            pausing = null;
+            next();
+            if (!current) onIdle();
+          }, pause),
+        };
+        next(); // only a different text can start now
+        return;
+      }
       next();
       if (!current) onIdle();
     };
@@ -113,12 +148,13 @@ export function createPlayer(onIdle: () => void): Player {
     get playing() {
       return current !== null;
     },
-    play(wav) {
-      queue.push(wav);
+    play(wav, chunk = {}) {
+      queue.push({ wav, chunk });
       next();
     },
     stop() {
       queue.length = 0;
+      endPause();
       clear();
     },
     hold() {
