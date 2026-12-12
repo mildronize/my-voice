@@ -78,6 +78,8 @@ export interface Chunk {
   pause?: number;
   /** The final chunk of its text: no pause after it. */
   last?: boolean;
+  /** Which chunk of its text this is, from 0. */
+  seq?: number;
 }
 
 export interface Player {
@@ -94,7 +96,7 @@ export interface Player {
  * from the end of the first: the next chunk starts when the pause is over AND it has arrived,
  * so a chunk that is still being synthesized is not delayed further. A different text does not
  * wait. No onIdle during a pause: the text is not over. */
-export function createPlayer(onIdle: () => void): Player {
+export function createPlayer(onIdle: () => void, onStart?: (chunk: Chunk) => void): Player {
   const queue: { wav: string; chunk: Chunk }[] = [];
   let current: HTMLAudioElement | null = null;
   let url = "";
@@ -141,6 +143,7 @@ export function createPlayer(onIdle: () => void): Player {
       if (!current) onIdle();
     };
     current.onended = current.onerror = done;
+    onStart?.(item.chunk);
     current.play().catch(done);
   };
   const player: Player = {

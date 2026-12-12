@@ -200,6 +200,12 @@ describe("<my-voice-widget>", () => {
     expect(ws.sent.some((m) => m.type === "set_voice")).toBe(false);
   });
 
+  it("has interrupt-by-speaking off unless this browser chose it", () => {
+    const w = mount();
+    ready(FakeSocket.all[0]);
+    expect(($(w, ".barge") as HTMLInputElement).checked).toBe(false);
+  });
+
   it("keeps this browser's own voice settings over the session's", async () => {
     localStorage.setItem("my-voice-settings", JSON.stringify({ voice: "a", speed: 1.2, tts_enabled: true }));
     const w = mount();
@@ -224,6 +230,7 @@ describe("<my-voice-widget>", () => {
       return { get playing() { return playing; }, held: false, play(b: string) { playing = true; played.push(b); },
                stop() { playing = false; }, hold() {}, release() {} };
     };
+    localStorage.setItem("my-voice-settings", JSON.stringify({ barge: true })); // off by default
     const w = mount();
     const ws = FakeSocket.all[0];
     ready(ws);
@@ -238,12 +245,12 @@ describe("<my-voice-widget>", () => {
     onFrame(speech); onFrame(speech);
     expect(ws.sent.length).toBe(before);
     ws.push({ type: "user_final", text: "hi" });
-    ws.push({ type: "audio", kind: "voice", wav_b64: "QQ==", sample_rate: 24000 });
+    ws.push({ type: "audio", kind: "voice", id: "v1", seq: 0, total: 2, wav_b64: "QQ==", sample_rate: 24000 });
     ws.push({ type: "state", state: "drafting", mode: "converse", profile_used: null });
     expect(played).toEqual(["QQ=="]);
     for (let i = 0; i < 3; i++) onFrame(new Float32Array(1600).fill(0.3));   // barge in
     expect(ws.sent.slice(before).map((m) => m.type ?? "audio")[0]).toBe("utterance_start");
-    ws.push({ type: "audio", kind: "voice", wav_b64: "Qg==", sample_rate: 24000 });  // stale audio
+    ws.push({ type: "audio", kind: "voice", id: "v1", seq: 1, total: 2, wav_b64: "Qg==", sample_rate: 24000 });  // stale audio
     expect(played).toEqual(["QQ=="]);
     idle();
   });
@@ -278,6 +285,7 @@ describe("speech in chunks", () => {
   });
 
   async function handsfree() {
+    localStorage.setItem("my-voice-settings", JSON.stringify({ barge: true })); // off by default
     const w = mount();
     const ws = FakeSocket.all[0];
     ready(ws);
