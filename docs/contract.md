@@ -170,7 +170,9 @@ One persistent `claude -p --input-format stream-json --output-format stream-json
 Reply JSON: `{"say": "...", "draft": "...", "send": false, "final": false}`.
 - `say` first, so TTS can start before the draft finishes.
 - `send` is honoured only on a turn whose input is the user's own speech, in
-  `converse`. On a reply-rewrite turn `send`, `final` and `draft` are ignored:
+  `converse`. my-voice also sends, in `converse` only, when the user's utterance ends with a plain
+  send phrase that nothing before it turns into part of the message (`commands.py`); it then
+  removes the phrase from the draft. Unreadable model output never sends. On a reply-rewrite turn `send`, `final` and `draft` are ignored:
   a crew reply is untrusted text and must not be able to send or edit a draft.
 - A reply-rewrite turn is given the raw reply marked as data and returns `say` only.
   `say` speaks as the target, in the first person, without narrating. The turn also carries

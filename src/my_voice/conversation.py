@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import prompt, retention
+from . import commands, prompt, retention
 from .auth import TOKEN_TTL, mint_token, token_hash
 from .config import Config, Consumer, pause_ms
 from .drivers.claude_code import ClaudeProcess, DriverError, DriverExited
@@ -483,13 +483,19 @@ class Core:
             if not speaking:
                 say(turn.say)
             self.store.add_turn(sid, "voice", turn.say, self.clock(), engine=self.tts.id)
-            closing = turn.send or turn.final
+            # A send phrase the model missed, in the user's own words. Unreadable output
+            # (no draft) still means "do nothing".
+            heard_send = mode == "converse" and turn.draft is not None and commands.asks_to_send(text)
+            send, draft = turn.send or heard_send, turn.draft
+            if heard_send and draft != before:  # only what this turn added can hold the phrase
+                draft = commands.without_send_phrase(draft)
+            closing = send or turn.final
             # A turn that closes the draft must not also empty it.
-            if turn.draft is not None and turn.draft != before and not (closing and not turn.draft.strip()):
-                self._set_draft(sid, turn.draft)
+            if draft is not None and draft != before and not (closing and not draft.strip()):
+                self._set_draft(sid, draft)
             # The mode may have been switched while claude was thinking: both must agree.
             now_mode = self.session(sid)["mode"]
-            if mode == now_mode == "converse" and turn.send:
+            if mode == now_mode == "converse" and send:
                 await asyncio.gather(*speaking)
                 await self._send_by_voice(sid)
             elif mode == now_mode == "talk-through" and closing:

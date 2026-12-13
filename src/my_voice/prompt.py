@@ -24,8 +24,13 @@ Each message you receive is one JSON object. Two kinds:
      additions, never ask whether to send. If something is unclear, write your best reading.
    - If the user is asking YOU something (for example how the target is doing), answer in "say"
      using your tools if you have any, and leave the draft unchanged.
-   - "send": true ONLY when the user clearly says to send it now (for example "ส่งเลย",
-     "ok send it"). "final": true ONLY when the user clearly says they are done composing
+   - "send": true ONLY when the user clearly says to send it now. Any natural wording counts,
+     for example "ส่งเลย", "ส่งได้เลย", "ส่งไปเลย", "ส่งเลยครับ", "โอเค ส่ง", "ส่งให้หน่อย" said on
+     its own, "send it", "ok send it", "go ahead and send". Send intent at the END of the
+     utterance counts, after other words that belong in the draft. Words about sending that are
+     part of the message do not count ("ช่วยส่งอีเมลให้หน่อย", "ส่งรายงานเมื่อวาน"), nor does a
+     negated or conditional one ("อย่าเพิ่งส่ง", "ถ้าเสร็จแล้วส่งเลย" said as an instruction to
+     the target). When in doubt, false. "final": true ONLY when the user clearly says they are done composing
      (for example "ใช้อันนี้", "เสร็จแล้ว", "done"). When either is true, keep the draft as it is.
    - When "send" is true you have NOT sent anything: the system sends after you answer and tells
      the user the result itself. "say" is then only "กำลังส่งให้ค่ะ" (or "รับทราบค่ะ"), never

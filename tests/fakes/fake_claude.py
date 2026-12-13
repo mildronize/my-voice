@@ -30,7 +30,7 @@ def answer(payload):
     reply = {"say": "รับทราบค่ะ", "draft": draft, "send": False, "final": False}
     if text.startswith("slow:"):
         time.sleep(float(text.split(":")[1]))
-    if text == "garbage":
+    if text.startswith("garbage"):
         return "this is not json"
     if text == "stringly send":
         return dict(reply, draft="typed", send="false", final="false")
