@@ -9,7 +9,7 @@ from my_voice.chunking import split
 LONG = "ข้อแรกค่ะ ข้อที่สองค่ะ ข้อที่สามค่ะ ข้อที่สี่ค่ะ ข้อที่ห้าค่ะ ข้อที่หกค่ะ"
 OPTIONS = 'options = { chunk = "whitespace", max_chars = 20, first_chars = 10, delay = %s }'
 DEFAULTS = {"voice": "fake_a", "speed": 1.0, "tts_enabled": True, "pause_ms": 0,
-            "barge": False, "handsfree": False}
+            "barge": False, "handsfree": False, "autosend": False, "autosend_ms": 1500}
 
 
 @pytest.fixture

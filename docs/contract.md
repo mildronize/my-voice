@@ -303,10 +303,11 @@ All return at once (`voices()` returns a promise). A refused call raises `voice-
 | `stopSpeaking()` | State F "Stop": stops playback; the rest of that text is not played. Raises `not-spoken` reason `interrupted`. The server keeps synthesizing it, so the cache can complete. |
 | `readInstead()` | State E "Read it instead": as `stopSpeaking`, and sends `speech_cancel {id}` so the server stops synthesizing that text. Reason `read-instead`. |
 | `stopWaiting()` | State D "Stop waiting": the widget leaves `waiting` and listens again. The server is not told; the reply, when it comes, is still shown and spoken. |
+| `cancelAutosend()` | Sends `autosend_cancel`; `voice-autosend-cancel` follows if a countdown was running. |
 | `send()` / `final()` | `POST .../send` / `.../final`, as the old buttons. |
 | `replay({id?, text})` | Plays the cached audio of `id` if all its chunks are cached, else synthesizes `text` with `POST /v1/tts` using the session's voice and speed. Plays even with read-aloud off (an explicit act). Refused (`not-owner`) on an observer. |
 | `takeover()` | "Use it here": sends `claim`. |
-| `setVoice(partial)` | Any of `voice, speed, tts_enabled, pause_ms, barge, handsfree`. Sent as `set_voice`; `voice-settings` with `saved: true` follows only when the server confirms. |
+| `setVoice(partial)` | Any of `voice, speed, tts_enabled, pause_ms, barge, handsfree, autosend, autosend_ms`. Sent as `set_voice`; `voice-settings` with `saved: true` follows only when the server confirms. |
 | `voices()` | `GET /v1/voices` -> `{default, voices}`. |
 
 ### 11.3 Events
@@ -320,10 +321,12 @@ All return at once (`voices()` returns a promise). A refused call raises `voice-
 | `voice-user-final` | `{text}` | the utterance's final text |
 | `voice-draft` | `{version, text}` | the draft changed |
 | `draft-final` | `{text}` | unchanged (section 8) |
+| `voice-autosend` | `{in_ms, draft_version}` | a countdown to sending the draft started (11.5) |
+| `voice-autosend-cancel` | `{reason}` | it stopped without sending: `speech`, `draft`, `tap` |
 | `voice-sent` | `{ref, draft_version}` | the draft was delivered |
 | `voice-reply` | `{ref, raw, spoken, id?}` | a crew reply; `id` is the speech id of `spoken` (for `replay`), absent when nothing is spoken |
 | `voice-mode` | `{mode, profile_used}` | once after the first server `state` of each connection, then whenever a `state` carries a different `mode` or `profile_used` (`null` until the assistant has run). The session's remembered mode, known while idle |
-| `voice-settings` | `{settings, saved}` | `saved: false` once after connecting (what the session has); `saved: true` only after the server confirmed a `set_voice`. `settings` is the effective set: `{voice, speed, tts_enabled, pause_ms, barge, handsfree}` |
+| `voice-settings` | `{settings, saved}` | `saved: false` once after connecting (what the session has); `saved: true` only after the server confirmed a `set_voice`. `settings` is the effective set: `{voice, speed, tts_enabled, pause_ms, barge, handsfree, autosend, autosend_ms}` |
 | `voice-error` | `{code, message}` | codes below; `message` is human-readable |
 
 `voice-error` codes: `mic-blocked` (permission denied), `mic-unavailable` (no device or other mic
@@ -368,6 +371,9 @@ Client -> server:
 - `speech_cancel {id}`: stop synthesizing the remaining chunks of that text, and only that text.
   An unknown or finished `id` is ignored.
 - `claim`: this connection becomes the voice owner.
+- `set_voice` also takes `autosend` (bool, default false) and `autosend_ms` (whole number 500..5000,
+  default 1500), stored like `barge`.
+- `autosend_cancel`: stop the countdown that is running, if any.
 
 Server -> client:
 - `voice_settings {voice_settings, saved}`: the effective settings (stored values over the defaults:
@@ -377,6 +383,12 @@ Server -> client:
   is unchanged (only what was set).
 - `speech` also carries `text`, the whole text being spoken.
 - `reply` also carries `id` when `spoken` is not null: the id its `speech` will use.
+- `autosend {in_ms, draft_version}`: `converse` with `autosend` on: the draft will be sent in `in_ms`,
+  which is what is left of the read-back plus `autosend_ms`. When it ends, the server sends the draft
+  as for a spoken "send" (`sent`, notice, `state`).
+- `autosend_cancel {reason}`: the countdown stopped and nothing was sent. `reason`: `speech` (the user
+  started to speak), `draft` (the draft changed or was sent another way), `tap` (the client asked,
+  `autosend` or `converse` was turned off, or the voice owner left or changed).
 - `voice_owner {owner}`: sent to each connection after that first `voice_settings`, and again whenever it changes.
 - `error` may carry `code`: `not-owner`, `tts-failed` (also carries the speech `id`), `setting-rejected`.
   Without `code` it is as before.
@@ -388,3 +400,9 @@ are ignored). `claim` makes the caller the owner; the previous owner gets `voice
 and drops any utterance in progress; the widget stops its mic and player. When the owner
 disconnects, the oldest remaining connection becomes the owner and is told `voice_owner {owner:true}`.
 A text being spoken when ownership moves: its remaining chunks go to the new owner.
+
+Auto-send. A countdown starts after a user turn that leaves a non-empty draft, unless the user has
+already started another utterance, the model's answer was unreadable, or the turn sent. A reply never
+starts one. After the user speaks over a countdown, an utterance that is only a cancel word
+("ยกเลิก", "เดี๋ยว", "cancel", "wait", with politeness particles) is left out of the draft and starts
+none; any other utterance is processed as usual and starts a new one.

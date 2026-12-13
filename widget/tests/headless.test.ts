@@ -30,7 +30,7 @@ let onFrame: (f: Float32Array) => void;
 let micOpen = 0;
 
 const NAMES = ["voice-status", "voice-partial", "voice-user-final", "voice-draft", "draft-final", "voice-sent",
-               "voice-reply", "voice-settings", "voice-error", "voice-mode"];
+               "voice-reply", "voice-settings", "voice-error", "voice-mode", "voice-autosend", "voice-autosend-cancel"];
 const statuses = () => events.filter(([n]) => n === "voice-status").map(([, d]) => d);
 const lastStatus = () => statuses().at(-1);
 const of = (name: string) => events.filter(([n]) => n === name).map(([, d]) => d);
@@ -453,5 +453,21 @@ describe("H: one tab speaks", () => {
     expect(lastStatus()).toEqual({ state: "other-tab" });
     ws.push(audio("a", 1, 2));
     expect(started).toEqual(["a0"]);
+  });
+});
+
+describe("auto-send", () => {
+  it("raises the countdown and its end, sends the settings and can cancel", () => {
+    const w = mount();
+    const ws = FakeSocket.all[0];
+    ready(ws);
+    w.setVoice({ autosend: true, autosend_ms: 2000 });
+    expect(ws.json().at(-1)).toEqual({ type: "set_voice", autosend: true, autosend_ms: 2000 });
+    ws.push({ type: "autosend", in_ms: 2400, draft_version: 3 });
+    w.cancelAutosend();
+    expect(ws.json().at(-1)).toEqual({ type: "autosend_cancel" });
+    ws.push({ type: "autosend_cancel", reason: "tap" });
+    expect(of("voice-autosend")).toEqual([{ in_ms: 2400, draft_version: 3 }]);
+    expect(of("voice-autosend-cancel")).toEqual([{ reason: "tap" }]);
   });
 });

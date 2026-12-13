@@ -27,6 +27,14 @@ _ENGLISH_JOINED = {"to", "and", "then", "you", "we", "i", "they", "he", "she", "
                    "should", "can", "could", "must"}
 
 
+_CANCEL = re.compile(rf"\s*(?:ยกเลิก|เดี๋ยว(?:\s*ก่อน)?|cancel|wait){_PARTICLES}[\s.!…]*", re.I)
+
+
+def is_cancel_word(utterance: str) -> bool:
+    """The whole utterance is a word that stops an automatic send."""
+    return bool(_CANCEL.fullmatch(utterance))
+
+
 def _part_of_the_message(before: str) -> bool:
     flat = re.sub(r"[\s,.]+", "", before)
     words = re.findall(r"[a-z']+", before.lower().replace("’", "'"))
