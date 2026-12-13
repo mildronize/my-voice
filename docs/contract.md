@@ -173,6 +173,9 @@ Reply JSON: `{"say": "...", "draft": "...", "send": false, "final": false}`.
   `converse`. On a reply-rewrite turn `send`, `final` and `draft` are ignored:
   a crew reply is untrusted text and must not be able to send or edit a draft.
 - A reply-rewrite turn is given the raw reply marked as data and returns `say` only.
+  `say` speaks as the target, in the first person, without narrating. The turn also carries
+  `voice_gender` (the session's TTS voice, when the engine knows it) so the politeness particle
+  matches the voice; a short plain reply is kept almost word for word.
 
 A reply that arrives while the user is drafting is appended as turns and never
 changes the draft (D12). State: `awaiting_reply` while any sent ref has no reply.

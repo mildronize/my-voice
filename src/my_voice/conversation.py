@@ -246,6 +246,11 @@ class Core:
         enabled = session["mode"] != "dictate" and v.get("tts_enabled", True)
         return v.get("voice") or self.tts.default_voice, v.get("speed", 1.0), enabled
 
+    def voice_gender(self, sid) -> str | None:
+        """The gender of the voice this session speaks with, if the engine knows it."""
+        voice = self.voice_settings(self.session(sid))[0]
+        return next((v.gender for v in self.tts.voices() if v.id == voice), None)
+
     def synth(self, text: str, voice: str, speed: float) -> bytes:
         with self.tts_lock:
             return wav_bytes(self.tts.synth(text, voice, speed), self.tts.sample_rate)
@@ -567,7 +572,8 @@ class Core:
                     spoken, kind = NO_TEXT, "notice"
                 else:
                     try:
-                        spoken = prompt.parse_reply_turn(await self._ask(sid, prompt.target_reply(raw)))
+                        asked = prompt.target_reply(raw, self.voice_gender(sid))
+                        spoken = prompt.parse_reply_turn(await self._ask(sid, asked))
                     except (DriverError, PluginError, ConversationError) as e:
                         log.warning("reply rewrite failed: %s", e)
                         self.publish(sid, {"type": "error", "message": str(e)})
