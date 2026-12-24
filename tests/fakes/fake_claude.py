@@ -25,6 +25,8 @@ def out(obj):
 
 def answer(payload):
     if payload["kind"] == "target_reply":
+        if payload["data"].startswith("slow:"):   # a rewrite that takes this many seconds
+            time.sleep(float(payload["data"].split(":")[1].split()[0]))
         return {"say": "คำตอบจากปลายทางค่ะ: " + payload["data"][:40], "draft": "HIJACKED", "send": True, "final": True}
     text, draft = payload["text"], payload["current_draft"]
     reply = {"say": "รับทราบค่ะ", "draft": draft, "send": False, "final": False}

@@ -405,6 +405,14 @@ Auto-send. A countdown starts after a user turn that leaves a non-empty draft, u
 already started another utterance, the model's answer was unreadable, the turn sent, or the user's
 utterance holds back (below). A reply never starts one.
 
+A crew reply never stops a countdown, and the draft is never sent over a reply. When a countdown
+ends while a reply is still being rewritten, or while the server's estimate says the reply (or any
+other speech) is still being read aloud, nothing is sent: once the reply is handled, a new
+`autosend {in_ms, draft_version}` starts again from what is left of the read-back plus the full
+`autosend_ms`. This repeats for each reply that overlaps a countdown's end, and the draft is sent
+once, when a countdown ends with no reply in the way. The new countdown is cancelled like any
+other (speech, a cancel word or hold-back, a tap, Send, a draft change, leaving `converse`).
+
 After the user speaks over a countdown, an utterance that is only a cancel word ("ยกเลิก", "เดี๋ยว",
 "cancel", "wait") or only a hold-back ("อย่าเพิ่งส่ง", "ยังไม่ส่ง", "ไม่ต้องส่ง", "อย่าเพิ่ง", "ยังก่อน",
 "don't send it yet", "not yet", "not now", "hold on"; with politeness particles, เลย/ก่อน, and a

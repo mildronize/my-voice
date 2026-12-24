@@ -85,6 +85,7 @@ class Core:
         self._interrupted: set[str] = set()          # ...the user spoke over one: a cancel word may follow
         self._starts: dict[str, int] = defaultdict(int)  # per session: utterances the user has started
         self._readback: dict[str, float] = {}        # per session: loop time when the speech sent ends
+        self._replying: dict[str, int] = {}          # per session: replies waiting or being handled
         self._contexts: dict[tuple, tuple[float, Context]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
@@ -272,21 +273,30 @@ class Core:
         if self._starts[sid] != started:  # the user is already speaking again
             self._interrupted.add(sid)
             return
-        readback = max(0.0, self._readback.get(sid, 0.0) - asyncio.get_running_loop().time())
-        in_ms = round(readback * 1000) + settings["autosend_ms"]
+        in_ms = round(self._readback_left(sid) * 1000) + settings["autosend_ms"]
         self.publish(sid, {"type": "autosend", "in_ms": in_ms, "draft_version": draft["version"]})
         self._autosend[sid] = self.spawn(self._autosend_after(sid, in_ms / 1000, draft["version"]))
 
+    def _readback_left(self, sid) -> float:
+        """Seconds until the speech already sent to the widget has been played."""
+        return max(0.0, self._readback.get(sid, 0.0) - asyncio.get_running_loop().time())
+
     async def _autosend_after(self, sid, seconds: float, version: int):
         await asyncio.sleep(seconds)
+        replying = sid in self._replying  # read before waiting for the lock a reply may hold
         async with self._locks[sid]:
             if self._autosend.get(sid) is not asyncio.current_task():
                 return
             del self._autosend[sid]  # from here on it can no longer be cancelled
             draft = self.draft(sid)
-            if draft and draft["version"] == version and self.session(sid)["mode"] == "converse":
-                await self._send_by_voice(sid)
-                self.publish(sid, self.state_message(sid))
+            if not (draft and draft["version"] == version and self.session(sid)["mode"] == "converse"):
+                return
+            if replying or self._readback_left(sid):
+                # Never send over a reply being rewritten or read aloud: count down again after it.
+                self._arm_autosend(sid, self._starts[sid])
+                return
+            await self._send_by_voice(sid)
+            self.publish(sid, self.state_message(sid))
 
     # speech out
     def voice_settings(self, session: dict) -> tuple[str, float, bool]:
@@ -643,28 +653,38 @@ class Core:
     # what the target does
     async def reply(self, sid, ref: str, raw: str | None, source: str):
         """Speak a target's reply. The reply is untrusted: this path can only produce words. It
-        never reads or writes the draft and cannot reach `_deliver`."""
-        async with self._locks[sid]:
-            mode = self.session(sid)["mode"]
-            spoken, kind = None, "reply"
-            if mode != "dictate":
-                if not raw:
-                    spoken, kind = NO_TEXT, "notice"
-                else:
-                    try:
-                        asked = prompt.target_reply(raw, self.voice_gender(sid))
-                        spoken = prompt.parse_reply_turn(await self._ask(sid, asked))
-                    except (DriverError, PluginError, ConversationError) as e:
-                        log.warning("reply rewrite failed: %s", e)
-                        self.publish(sid, {"type": "error", "message": str(e)})
-            speech_id = uuid.uuid4().hex if spoken else None  # named in `reply`, so it can be replayed
-            if spoken:
-                self.store.add_turn(sid, "reply_spoken", spoken, self.clock(), engine=self.tts.id)
-                self.publish(sid, {"type": "say", "text": spoken, "kind": kind})
-            self.publish(sid, {"type": "reply", "ref": ref, "raw": raw, "spoken": spoken, "source": source} |
-                         ({"id": speech_id} if speech_id else {}))
-            if spoken:
-                await self._audio(sid, spoken, kind, ref, speech_id)
-            elif mode != "dictate":
-                await self._notice(sid, NOT_SUMMARISED, ref)
-            self.publish(sid, self.state_message(sid))
+        never reads or writes the draft and cannot reach `_deliver`. It does not stop a countdown,
+        but one that ends meanwhile waits and starts again (`_autosend_after`)."""
+        self._replying[sid] = self._replying.get(sid, 0) + 1
+        try:
+            async with self._locks[sid]:
+                await self._reply(sid, ref, raw, source)
+        finally:
+            self._replying[sid] -= 1
+            if not self._replying[sid]:
+                del self._replying[sid]
+
+    async def _reply(self, sid, ref: str, raw: str | None, source: str):
+        mode = self.session(sid)["mode"]
+        spoken, kind = None, "reply"
+        if mode != "dictate":
+            if not raw:
+                spoken, kind = NO_TEXT, "notice"
+            else:
+                try:
+                    asked = prompt.target_reply(raw, self.voice_gender(sid))
+                    spoken = prompt.parse_reply_turn(await self._ask(sid, asked))
+                except (DriverError, PluginError, ConversationError) as e:
+                    log.warning("reply rewrite failed: %s", e)
+                    self.publish(sid, {"type": "error", "message": str(e)})
+        speech_id = uuid.uuid4().hex if spoken else None  # named in `reply`, so it can be replayed
+        if spoken:
+            self.store.add_turn(sid, "reply_spoken", spoken, self.clock(), engine=self.tts.id)
+            self.publish(sid, {"type": "say", "text": spoken, "kind": kind})
+        self.publish(sid, {"type": "reply", "ref": ref, "raw": raw, "spoken": spoken, "source": source} |
+                     ({"id": speech_id} if speech_id else {}))
+        if spoken:
+            await self._audio(sid, spoken, kind, ref, speech_id)
+        elif mode != "dictate":
+            await self._notice(sid, NOT_SUMMARISED, ref)
+        self.publish(sid, self.state_message(sid))

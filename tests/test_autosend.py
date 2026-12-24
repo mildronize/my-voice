@@ -1,5 +1,6 @@
 """Converse with `autosend` on (contract section 11.5): the draft is sent after a countdown that any
 speech, cancel word, draft change or tap stops."""
+import base64
 import time
 
 import pytest
@@ -255,3 +256,85 @@ def test_the_countdown_starts_after_the_read_back(client, connect, world):
         (armed,) = of(v.say_utterance("hello"), "autosend")     # the read-back is one second long
         v.ws.send_json({"type": "autosend_cancel"})
     assert MS + 700 <= armed["in_ms"] <= MS + 1000
+
+
+# A crew reply during a countdown never cancels the countdown, and the draft is
+# never sent while the reply is being rewritten or read aloud; then a fresh countdown starts.
+def turn_on_after_a_send(client, v, ms=MS):
+    """One draft sent by voice with auto-send off, then auto-send on: its ref, for a reply."""
+    ref = send_one(v)
+    v.ws.send_json({"type": "set_voice", "autosend": True, "autosend_ms": ms})
+    v.until("voice_settings", saved=True)
+    return ref
+
+
+def until_any(v, *kinds):
+    """Messages up to and including the first one of `kinds`, each with the time it arrived."""
+    got = []
+    while True:
+        m = v.ws.receive_json()
+        v.seen.append(m)
+        got.append((time.monotonic(), m))
+        if m["type"] in kinds:
+            return got
+
+
+def readback_end(start: float, timed) -> float:
+    """When the reply's audio in `timed` ends if played back to back from `start`."""
+    end = start
+    for at, m in timed:
+        if m["type"] == "audio" and m["kind"] == "reply":
+            end = max(end, at) + (len(base64.b64decode(m["wav_b64"])) - 44) / 2 / m["sample_rate"]
+    return end
+
+
+def test_a_reply_during_a_countdown_does_not_cancel_it(client, connect, world):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        ref = turn_on_after_a_send(client, v, 1500)
+        (armed,) = of(v.say_utterance("a new draft"), "autosend")
+        post_event(client, reply(ref))
+        timed = until_any(v, "sent", "autosend_cancel")
+    got = [m for _, m in timed]
+    assert of(got, "reply") and not of(got, "autosend_cancel") and not of(got, "autosend")
+    assert of(got, "sent")[0]["draft_version"] == armed["draft_version"]
+    assert [c["args"]["text"] for c in world.calls("deliver")] == ["restart the service", "a new draft"]
+
+
+@pytest.mark.parametrize("world, raw", [(0.01, "slow:1.5 done"),     # still rewriting when it ends
+                                        (1.0, "done, restarted")],   # still reading it aloud
+                         indirect=["world"])
+def test_a_countdown_that_ends_during_a_reply_waits_and_starts_again(client, connect, world, raw):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        ref = turn_on_after_a_send(client, v)
+        (armed,) = of(v.say_utterance("a new draft"), "autosend")
+        began = time.monotonic()
+        post_event(client, reply(ref, raw))
+        timed = until_any(v, "sent", "autosend_cancel")
+    got = [m for _, m in timed]
+    kinds = [m["type"] for m in got]
+    assert not of(got, "autosend_cancel") and kinds.count("autosend") == 1
+    assert kinds.index("reply") < kinds.index("autosend") < kinds.index("sent")
+    again = of(got, "autosend")[0]
+    assert again["draft_version"] == armed["draft_version"] and again["in_ms"] >= MS
+    spoken = readback_end(began + (armed["in_ms"] - MS) / 1000, timed)
+    sent_at = next(at for at, m in timed if m["type"] == "sent")
+    assert sent_at >= spoken + MS / 1000 - 0.15          # the whole reply, then a full countdown
+    assert [c["args"]["text"] for c in world.calls("deliver")] == ["restart the service", "a new draft"]
+
+
+@pytest.mark.parametrize("stop, reason", [({"type": "utterance_start"}, "speech"),
+                                          ({"type": "autosend_cancel"}, "tap"),
+                                          ({"type": "set_mode", "mode": "talk-through"}, "tap")])
+def test_the_countdown_started_again_after_a_reply_still_cancels(client, connect, world, stop, reason):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        ref = turn_on_after_a_send(client, v)
+        v.say_utterance("a new draft")
+        post_event(client, reply(ref, "slow:1.5 done"))
+        assert until_any(v, "autosend", "sent", "autosend_cancel")[-1][1]["type"] == "autosend"
+        v.ws.send_json(stop)
+        assert v.until("autosend_cancel")["reason"] == reason
+        time.sleep(MS / 1000 + 0.6)
+    assert [c["args"]["text"] for c in world.calls("deliver")] == ["restart the service"]
