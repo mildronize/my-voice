@@ -402,7 +402,17 @@ disconnects, the oldest remaining connection becomes the owner and is told `voic
 A text being spoken when ownership moves: its remaining chunks go to the new owner.
 
 Auto-send. A countdown starts after a user turn that leaves a non-empty draft, unless the user has
-already started another utterance, the model's answer was unreadable, or the turn sent. A reply never
-starts one. After the user speaks over a countdown, an utterance that is only a cancel word
-("ยกเลิก", "เดี๋ยว", "cancel", "wait", with politeness particles) is left out of the draft and starts
-none; any other utterance is processed as usual and starts a new one.
+already started another utterance, the model's answer was unreadable, the turn sent, or the user's
+utterance holds back (below). A reply never starts one.
+
+After the user speaks over a countdown, an utterance that is only a cancel word ("ยกเลิก", "เดี๋ยว",
+"cancel", "wait") or only a hold-back ("อย่าเพิ่งส่ง", "ยังไม่ส่ง", "ไม่ต้องส่ง", "อย่าเพิ่ง", "ยังก่อน",
+"don't send it yet", "not yet", "not now", "hold on"; with politeness particles, เลย/ก่อน, and a
+leading เดี๋ยว/ยัง/wait/no/please) is left out of the draft, is not given to the assistant and starts
+no countdown. Any other utterance is processed as usual.
+
+An utterance holds back when it says not to send anywhere in it: a Thai อย่า/ยัง/ไม่/ห้าม, optionally
+with เพิ่ง/พึ่ง/ต้อง/ได้/ไม่, right before ส่ง; English don't/do not/never/not + send; or "not yet".
+The assistant may still change the draft, but no countdown starts after that turn. "อย่าลืมส่ง"
+(don't forget to send) does not hold back. A hold-back never sends; the cancel `reason` stays
+`speech`.

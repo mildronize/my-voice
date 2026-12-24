@@ -96,6 +96,41 @@ def test_a_cancel_word_stops_it_and_stays_out_of_the_draft(client, connect, worl
     assert client.get(f"/v1/sessions/{sid}", headers=bearer(token)).json()["draft"]["text"] == "keep this"
 
 
+@pytest.mark.parametrize("word", ["อย่าเพิ่งส่ง", "ยังไม่ส่งนะครับ", "don't send it yet", "Not yet.",
+                                  "อย่าเพิ่งนะ", "hold on"])
+def test_a_hold_back_stops_it_for_good_and_stays_out_of_the_draft(client, connect, world, word):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        turn_on(v, 1000)
+        v.say_utterance("keep this")
+        turn = v.say_utterance(word)
+        nothing_is_sent(client, sid, world, 1000)
+    assert not of(turn, "draft") and not of(turn, "autosend") and not of(turn, "say")
+    assert [t["payload"]["text"] for t in world.claude("turn")] == ["keep this"]
+    assert client.get(f"/v1/sessions/{sid}", headers=bearer(token)).json()["draft"]["text"] == "keep this"
+
+
+@pytest.mark.parametrize("text", ["restart the db, อย่าเพิ่งส่งนะ", "add the logs but don't send it yet"])
+def test_a_turn_that_holds_back_starts_no_countdown(client, connect, world, text):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        turn_on(v)
+        turn = v.say_utterance(text)
+        nothing_is_sent(client, sid, world)
+    assert of(turn, "draft")[0]["text"] == text and not of(turn, "autosend")
+
+
+def test_a_hold_back_inside_a_sentence_over_a_countdown_starts_no_new_one(client, connect, world):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        turn_on(v, 1000)
+        v.say_utterance("restart the db")
+        turn = v.say_utterance("and the cache, but not yet")
+        nothing_is_sent(client, sid, world, 1000)
+    assert of(turn, "draft")[0]["text"] == "restart the db and the cache, but not yet"
+    assert not of(turn, "autosend")
+
+
 def test_a_cancel_word_inside_a_sentence_is_ordinary_speech(client, connect, world):
     sid, token, _ = new_session(client)
     with connect(sid, token) as v:

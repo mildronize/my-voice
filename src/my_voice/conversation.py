@@ -537,8 +537,8 @@ class Core:
             return
         interrupted = sid in self._interrupted
         self._interrupted.discard(sid)
-        if interrupted and mode == "converse" and commands.is_cancel_word(text) \
-                and self.effective_settings(sid)["autosend"]:
+        if interrupted and mode == "converse" and self.effective_settings(sid)["autosend"] \
+                and (commands.is_cancel_word(text) or commands.is_hold_back(text)):
             return  # it only stops the countdown: not part of the draft, nothing to ask the model
         speaking: list[asyncio.Task] = []
 
@@ -571,7 +571,8 @@ class Core:
                     self._finalize(sid)
                 else:
                     await self._notice(sid, NOTHING)
-            elif mode == now_mode == "converse" and turn.draft is not None:
+            elif mode == now_mode == "converse" and turn.draft is not None \
+                    and not commands.holds_back_send(text):  # "don't send yet" never leads to a send
                 await asyncio.gather(*speaking)
                 self._arm_autosend(sid, started)
         finally:
