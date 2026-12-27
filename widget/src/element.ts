@@ -12,6 +12,7 @@ const KEEP = 10; // texts whose audio is kept for replay
 
 export type Settings = {
   voice?: string; speed?: number; tts_enabled?: boolean; pause_ms?: number; barge?: boolean; handsfree?: boolean;
+  autosend?: boolean; autosend_ms?: number;
 };
 export type ErrorCode = ConnectionError | "mic-blocked" | "mic-unavailable" | "tts-failed" | "not-owner"
   | "setting-rejected" | "server";
@@ -194,6 +195,11 @@ export class MyVoiceWidget extends HTMLElement {
     this.refresh();
   }
 
+  /** Stops a running auto-send countdown; `voice-autosend-cancel` follows. */
+  cancelAutosend() {
+    this.client?.send({ type: "autosend_cancel" });
+  }
+
   send() {
     this.notSpoken = null;
     void this.action("send");
@@ -357,6 +363,12 @@ export class MyVoiceWidget extends HTMLElement {
         this.resume();
         break;
       }
+      case "autosend":
+        this.emit("voice-autosend", { in_ms: m.in_ms, draft_version: m.draft_version });
+        break;
+      case "autosend_cancel":
+        this.emit("voice-autosend-cancel", { reason: m.reason });
+        break;
       case "sent":
         this.text(".draft", "");
         this.line("notice", "✓ sent");

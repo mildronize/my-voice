@@ -67,7 +67,7 @@ with a human-readable message.
 | tool | arguments | result |
 |---|---|---|
 | `resolve_runner` | `provider, profile?, target, owner` | `{command: [argv...], env: {}, profile_used, tools?: {mcp_config?: object, allowed_tools?: [string], disallowed_tools?: [string]}}` |
-| `deliver` | `target, text, owner, session_id, ref` | `{ref}` (echoes the given ref) |
+| `deliver` | `target, text, owner, session_id, ref` | `{ref, held?}` (echoes the given ref; `held: true` as in section 8) |
 | `context` | `target` | `{system_prompt, boost: [string]}` |
 
 - `target` is `"<ship>:<crew>"`, opaque to my-voice.
@@ -83,6 +83,7 @@ with a human-readable message.
 {"type":"reply_done","ref":"mv-...","target":"ship:crew","source":"hook","text":"raw reply or null","status":null}
 ```
 `source`: `hook` | `status`. `status`: `null` | `idle` | `stopped`.
+An optional `undelivered: true` (section 8) says the message never reached its target, which is gone.
 
 Headers: `X-MyVoice-Consumer: typ-fleet`, `X-MyVoice-Timestamp: <unix seconds>`,
 `X-MyVoice-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>`.
@@ -167,17 +168,33 @@ One persistent `claude -p --input-format stream-json --output-format stream-json
 `--disallowedTools` from `tools`. Environment: my-voice's own minus every `TYP_*`,
 `CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR`, then plus the runner `env`.
 
-Reply JSON: `{"say": "...", "draft": "...", "send": false, "final": false}`.
+Reply JSON: `{"say": "...", "draft": "...", "send": false, "final": false, "autosend": "hold"}`.
+- `autosend` is `"arm"` or `"hold"`: may an auto-send countdown start after this turn (11.5). The
+  model decides. Only the exact string `"arm"` allows one; a missing, unknown or wrongly typed value
+  means hold. It never sends by itself.
 - `say` first, so TTS can start before the draft finishes.
 - `send` is honoured only on a turn whose input is the user's own speech, in
-  `converse`. On a reply-rewrite turn `send`, `final` and `draft` are ignored:
+  `converse`. Only the model's `send`, the Send button and an auto-send countdown (11.5) send: no
+  words are matched to send. Unreadable model output never sends. On a reply-rewrite turn `send`, `final`, `draft` and `autosend` are ignored:
   a crew reply is untrusted text and must not be able to send or edit a draft.
 - A reply-rewrite turn is given the raw reply marked as data and returns `say` only.
+  `say` speaks as the target, in the first person, without narrating. The turn also carries
+  `voice_gender` (the session's TTS voice, when the engine knows it) so the politeness particle
+  matches the voice; a short plain reply is kept almost word for word.
+
+A send the target holds for later (section 8) is delivered as far as this protocol goes: `sent` is
+published and the draft is closed. The spoken notice is "ส่งแล้ว รอ crew ว่างอยู่ค่ะ" in place of
+"ส่งแล้วค่ะ". The reply is spoken when it comes, however late, and the session is not purged while a
+ref has no reply.
 
 A reply that arrives while the user is drafting is appended as turns and never
-changes the draft (D12). State: `awaiting_reply` while any sent ref has no reply.
+changes the draft (D12). State: `awaiting_reply` while any sent ref that is not held has no reply.
+A held send does not make the session wait: the microphone stays open, the user can compose and send
+something else, and the held reply is spoken when it comes.
 A `reply_done` with no text produces a spoken notice that the crew stopped or
-went idle without a readable reply.
+went idle without a readable reply. With
+`"undelivered": true` (section 8) the notice is "ข้อความยังไม่ถึง crew ค่ะ ปลายทางไม่อยู่แล้ว"
+instead. Only the exact value `true` counts.
 
 ## 8. typ-fleet side
 
@@ -224,6 +241,18 @@ ended before the delivered message reached the crew. Fallback `source:"status"`
 when the crew stops, or stays idle for `idle_fallback_secs` with no Stop.
 Watches survive a shipd restart. Delivery retries 3 times.
 `deliver` fails loudly if the crew is not running (no silent inbox-only send).
+
+Held sends: when the crew is in focus mode, shipd keeps the message and answers `held`, also for a
+crew that is not running. `deliver` then returns `{"ref": ..., "held": true}`; otherwise the field is
+absent, and an older plugin never sends it. The reply watch of a held message waits without a time
+limit, with no `status` report, and becomes active when the message is let in or the focus is
+released. A crew that is only stopped can still be let in, so its watch keeps waiting. If the crew is
+retired, or the maid dismissed, while the message is held, the watch ends with one `reply_done`:
+`source: "status"`, `status: "stopped"`, no text, and the added field `"undelivered": true`. The
+status is one an older my-voice accepts; it ignores the field.
+
+Two messages with different refs are both kept, even with the same text, unless the re-send is
+urgent. When two merge, a new ref replaces the old one.
 
 Fleet UI routes (bearer auth required whenever auth is on, `owner` = verified `sub`):
 - `GET /v1/voice` -> `{enabled, endpoint}`
@@ -298,10 +327,11 @@ All return at once (`voices()` returns a promise). A refused call raises `voice-
 | `stopSpeaking()` | State F "Stop": stops playback; the rest of that text is not played. Raises `not-spoken` reason `interrupted`. The server keeps synthesizing it, so the cache can complete. |
 | `readInstead()` | State E "Read it instead": as `stopSpeaking`, and sends `speech_cancel {id}` so the server stops synthesizing that text. Reason `read-instead`. |
 | `stopWaiting()` | State D "Stop waiting": the widget leaves `waiting` and listens again. The server is not told; the reply, when it comes, is still shown and spoken. |
+| `cancelAutosend()` | Sends `autosend_cancel`; `voice-autosend-cancel` follows if a countdown was running. |
 | `send()` / `final()` | `POST .../send` / `.../final`, as the old buttons. |
 | `replay({id?, text})` | Plays the cached audio of `id` if all its chunks are cached, else synthesizes `text` with `POST /v1/tts` using the session's voice and speed. Plays even with read-aloud off (an explicit act). Refused (`not-owner`) on an observer. |
 | `takeover()` | "Use it here": sends `claim`. |
-| `setVoice(partial)` | Any of `voice, speed, tts_enabled, pause_ms, barge, handsfree`. Sent as `set_voice`; `voice-settings` with `saved: true` follows only when the server confirms. |
+| `setVoice(partial)` | Any of `voice, speed, tts_enabled, pause_ms, barge, handsfree, autosend, autosend_ms`. Sent as `set_voice`; `voice-settings` with `saved: true` follows only when the server confirms. |
 | `voices()` | `GET /v1/voices` -> `{default, voices}`. |
 
 ### 11.3 Events
@@ -315,10 +345,12 @@ All return at once (`voices()` returns a promise). A refused call raises `voice-
 | `voice-user-final` | `{text}` | the utterance's final text |
 | `voice-draft` | `{version, text}` | the draft changed |
 | `draft-final` | `{text}` | unchanged (section 8) |
+| `voice-autosend` | `{in_ms, draft_version}` | a countdown to sending the draft started (11.5) |
+| `voice-autosend-cancel` | `{reason}` | it stopped without sending: `speech`, `draft`, `tap` |
 | `voice-sent` | `{ref, draft_version}` | the draft was delivered |
 | `voice-reply` | `{ref, raw, spoken, id?}` | a crew reply; `id` is the speech id of `spoken` (for `replay`), absent when nothing is spoken |
 | `voice-mode` | `{mode, profile_used}` | once after the first server `state` of each connection, then whenever a `state` carries a different `mode` or `profile_used` (`null` until the assistant has run). The session's remembered mode, known while idle |
-| `voice-settings` | `{settings, saved}` | `saved: false` once after connecting (what the session has); `saved: true` only after the server confirmed a `set_voice`. `settings` is the effective set: `{voice, speed, tts_enabled, pause_ms, barge, handsfree}` |
+| `voice-settings` | `{settings, saved}` | `saved: false` once after connecting (what the session has); `saved: true` only after the server confirmed a `set_voice`. `settings` is the effective set: `{voice, speed, tts_enabled, pause_ms, barge, handsfree, autosend, autosend_ms}` |
 | `voice-error` | `{code, message}` | codes below; `message` is human-readable |
 
 `voice-error` codes: `mic-blocked` (permission denied), `mic-unavailable` (no device or other mic
@@ -363,6 +395,9 @@ Client -> server:
 - `speech_cancel {id}`: stop synthesizing the remaining chunks of that text, and only that text.
   An unknown or finished `id` is ignored.
 - `claim`: this connection becomes the voice owner.
+- `set_voice` also takes `autosend` (bool, default false) and `autosend_ms` (whole number 500..5000,
+  default 1500), stored like `barge`.
+- `autosend_cancel`: stop the countdown that is running, if any.
 
 Server -> client:
 - `voice_settings {voice_settings, saved}`: the effective settings (stored values over the defaults:
@@ -372,6 +407,12 @@ Server -> client:
   is unchanged (only what was set).
 - `speech` also carries `text`, the whole text being spoken.
 - `reply` also carries `id` when `spoken` is not null: the id its `speech` will use.
+- `autosend {in_ms, draft_version}`: `converse` with `autosend` on: the draft will be sent in `in_ms`,
+  which is what is left of the read-back plus `autosend_ms`. When it ends, the server sends the draft
+  as for a spoken "send" (`sent`, notice, `state`).
+- `autosend_cancel {reason}`: the countdown stopped and nothing was sent. `reason`: `speech` (the user
+  started to speak), `draft` (the draft changed or was sent another way), `tap` (the client asked,
+  `autosend` or `converse` was turned off, or the voice owner left or changed).
 - `voice_owner {owner}`: sent to each connection after that first `voice_settings`, and again whenever it changes.
 - `error` may carry `code`: `not-owner`, `tts-failed` (also carries the speech `id`), `setting-rejected`.
   Without `code` it is as before.
@@ -383,3 +424,31 @@ are ignored). `claim` makes the caller the owner; the previous owner gets `voice
 and drops any utterance in progress; the widget stops its mic and player. When the owner
 disconnects, the oldest remaining connection becomes the owner and is told `voice_owner {owner:true}`.
 A text being spoken when ownership moves: its remaining chunks go to the new owner.
+
+Auto-send. A countdown starts after a user turn that leaves a non-empty draft and whose answer says
+`"autosend": "arm"` (section 7), unless the user has already started another utterance, the turn
+sent, or the user's utterance holds back (below). Words can only stop a countdown, never start one:
+the hold-back rule wins over `"arm"`. A reply never starts one.
+
+Each delivered send is logged as one line, `sent ref=<ref> cause=<cause>`, where the cause is
+`model`, `button` or `countdown`. The line has no text, draft or target.
+
+A crew reply never stops a countdown, and the draft is never sent over a reply. When a countdown
+ends while a reply is still being rewritten, or while the server's estimate says the reply (or any
+other speech) is still being read aloud, nothing is sent: once the reply is handled, a new
+`autosend {in_ms, draft_version}` starts again from what is left of the read-back plus the full
+`autosend_ms`. This repeats for each reply that overlaps a countdown's end, and the draft is sent
+once, when a countdown ends with no reply in the way. The new countdown is cancelled like any
+other (speech, a cancel word or hold-back, a tap, Send, a draft change, leaving `converse`).
+
+After the user speaks over a countdown, an utterance that is only a cancel word ("ยกเลิก", "เดี๋ยว",
+"cancel", "wait") or only a hold-back ("อย่าเพิ่งส่ง", "ยังไม่ส่ง", "ไม่ต้องส่ง", "อย่าเพิ่ง", "ยังก่อน",
+"don't send it yet", "not yet", "not now", "hold on"; with politeness particles, เลย/ก่อน, and a
+leading เดี๋ยว/ยัง/wait/no/please) is left out of the draft, is not given to the assistant and starts
+no countdown. Any other utterance is processed as usual.
+
+An utterance holds back when it says not to send anywhere in it: a Thai อย่า/ยัง/ไม่/ห้าม, optionally
+with เพิ่ง/พึ่ง/ต้อง/ได้/ไม่, right before ส่ง; English don't/do not/never/not + send; or "not yet".
+The assistant may still change the draft, but no countdown starts after that turn. "อย่าลืมส่ง"
+(don't forget to send) does not hold back. A hold-back never sends; the cancel `reason` stays
+`speech`.

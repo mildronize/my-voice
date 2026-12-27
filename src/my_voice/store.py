@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS turns(
 CREATE TABLE IF NOT EXISTS refs(
   ref TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   consumer TEXT NOT NULL, draft_version INTEGER NOT NULL, created_at INTEGER NOT NULL, replied_at INTEGER);
+CREATE TABLE IF NOT EXISTS held_refs(
+  ref TEXT PRIMARY KEY REFERENCES refs(ref) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS tokens(
   hash TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL);
@@ -180,8 +182,18 @@ class Store:
             return self.db.execute("UPDATE refs SET replied_at=? WHERE ref=? AND consumer=? AND replied_at IS NULL",
                                    (int(now), ref, consumer)).rowcount == 1
 
+    def mark_held(self, ref):
+        """The target said it keeps this message for later."""
+        with self.lock:
+            self.db.execute("INSERT OR IGNORE INTO held_refs(ref) SELECT ref FROM refs WHERE ref=?", (ref,))
+
     def pending_refs(self, sid) -> int:
         return self._one("SELECT COUNT(*) AS n FROM refs WHERE session_id=? AND replied_at IS NULL", sid)["n"]
+
+    def awaited_refs(self, sid) -> int:
+        """Pending refs the user waits on: not those the target keeps for later."""
+        return self._one("SELECT COUNT(*) AS n FROM refs WHERE session_id=? AND replied_at IS NULL "
+                         "AND ref NOT IN (SELECT ref FROM held_refs)", sid)["n"]
 
     # turns
     def add_turn(self, sid, kind, text, now, draft_version=None, engine=None):

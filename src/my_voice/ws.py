@@ -98,6 +98,7 @@ async def _receive(ws: WebSocket, core: Core, sid: str, queue: asyncio.Queue):
                     live = None
                     fail("another connection of this session has the voice", "not-owner")
                     continue
+                core.user_started(sid)
                 core.spawn(core.prewarm(sid))
                 boost = await core.boost(sid)
                 live, size, partial = await asyncio.to_thread(locked, core.stt.stream, boost), 0, ""
@@ -112,6 +113,8 @@ async def _receive(ws: WebSocket, core: Core, sid: str, queue: asyncio.Queue):
                 core.set_mode(sid, data.get("mode"))
             elif kind == "set_voice":
                 core.publish(sid, core.set_voice(sid, data))
+            elif kind == "autosend_cancel":
+                core.cancel_autosend(sid, "tap")
             elif kind == "speech_cancel":
                 core.cancel_speech(sid, data.get("id"))
             elif kind == "claim":

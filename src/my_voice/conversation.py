@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import prompt, retention
+from . import commands, prompt, retention
 from .auth import TOKEN_TTL, mint_token, token_hash
 from .config import Config, Consumer, pause_ms
 from .drivers.claude_code import ClaudeProcess, DriverError, DriverExited
@@ -25,16 +25,19 @@ from .store import SESSION_PUBLIC, Store
 log = logging.getLogger("my_voice")
 
 MODES = ("dictate", "talk-through", "converse")
-VOICE_KEYS = ("voice", "speed", "tts_enabled", "pause_ms", "barge", "handsfree")
+VOICE_KEYS = ("voice", "speed", "tts_enabled", "pause_ms", "barge", "handsfree", "autosend", "autosend_ms")
 OWNER_ONLY = ("speech", "audio")  # what only the session's voice owner receives
 SPEED = (0.6, 1.4)
+AUTOSEND_MS = (500, 5000)
 IDLE_AGENT_SECS = 900
 PURGE_EVERY = 3600
 CONTEXT_TTL = 600
 
 SENT = "ส่งแล้วค่ะ"
+HELD = "ส่งแล้ว รอ crew ว่างอยู่ค่ะ"   # the target keeps the message until it is let in
 NOTHING = "ยังไม่มีข้อความค่ะ"
 SEND_FAILED = "ส่งไม่สำเร็จค่ะ ข้อความยังอยู่นะคะ"
+UNDELIVERED = "ข้อความยังไม่ถึง crew ค่ะ ปลายทางไม่อยู่แล้ว"
 NO_TEXT = "ปลายทางหยุดหรือว่างอยู่ แต่ไม่มีคำตอบที่อ่านได้ค่ะ"
 NOT_SUMMARISED = "มีคำตอบกลับมาแล้ว แต่สรุปเป็นเสียงไม่ได้ ดูข้อความได้เลยค่ะ"
 
@@ -80,6 +83,11 @@ class Core:
         self._owner: dict[str, asyncio.Queue] = {}   # per session: the one connection that gets speech
         self._speaking: dict[str, str] = {}          # speech id -> session, while its chunks are made
         self._cancelled: set[str] = set()            # speech ids whose remaining chunks are not made
+        self._autosend: dict[str, asyncio.Task] = {}  # per session: the countdown that is running
+        self._interrupted: set[str] = set()          # ...the user spoke over one: a cancel word may follow
+        self._starts: dict[str, int] = defaultdict(int)  # per session: utterances the user has started
+        self._readback: dict[str, float] = {}        # per session: loop time when the speech sent ends
+        self._replying: dict[str, int] = {}          # per session: replies waiting or being handled
         self._contexts: dict[tuple, tuple[float, Context]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
@@ -94,7 +102,7 @@ class Core:
         self._loops = [asyncio.create_task(self._purge_loop()), asyncio.create_task(self._reap_loop())]
 
     async def stop(self):
-        for task in self._loops:
+        for task in [*self._loops, *self._autosend.values()]:
             task.cancel()
         if self._tasks:
             await asyncio.wait(self._tasks, timeout=10)
@@ -167,7 +175,8 @@ class Core:
         """What the session will do: the stored settings over the defaults (contract 11.5)."""
         stored = self.session(sid)["voice_settings"]
         defaults = {"voice": self.tts.default_voice, "speed": 1.0, "tts_enabled": True,
-                    "pause_ms": self.config.tts_pause_ms, "barge": False, "handsfree": False}
+                    "pause_ms": self.config.tts_pause_ms, "barge": False, "handsfree": False,
+                    "autosend": False, "autosend_ms": 1500}
         return {k: stored.get(k, v) for k, v in defaults.items()}
 
     def settings_message(self, sid, saved: bool) -> dict:
@@ -188,7 +197,7 @@ class Core:
     def state_message(self, sid) -> dict:
         """Recomputes the state, so it can never drift from the refs and draft it describes."""
         s = self.session(sid)
-        if self.store.pending_refs(sid):
+        if self.store.awaited_refs(sid):
             state = "awaiting_reply"
         else:
             state = "drafting" if self.draft_text(sid).strip() else "idle"
@@ -210,6 +219,7 @@ class Core:
         if q in conns:
             conns.remove(q)
         if self._owner.get(sid) is q:
+            self.cancel_autosend(sid, "tap")  # nobody is left to stop it, or they did not see it start
             del self._owner[sid]
             if conns:  # the oldest remaining connection takes over
                 self._owner[sid] = conns[0]
@@ -226,6 +236,7 @@ class Core:
         old = self._owner.get(sid)
         if old is q or q not in self._subscribers.get(sid, []):
             return
+        self.cancel_autosend(sid, "tap")
         self._owner[sid] = q
         if old is not None:
             old.put_nowait({"type": "voice_owner", "owner": False})
@@ -240,11 +251,65 @@ class Core:
         for q in self._subscribers.get(sid, ()):
             q.put_nowait(message)
 
+    # auto-send (contract 11.5)
+    def user_started(self, sid):
+        """The user began to speak: playback stops in the widget, and so does the countdown."""
+        self._starts[sid] += 1
+        self._readback.pop(sid, None)
+        if self.cancel_autosend(sid, "speech"):
+            self._interrupted.add(sid)
+
+    def cancel_autosend(self, sid, reason: str) -> bool:
+        task = self._autosend.pop(sid, None)
+        if task is None:
+            return False
+        task.cancel()
+        self.publish(sid, {"type": "autosend_cancel", "reason": reason})
+        return True
+
+    def _arm_autosend(self, sid, started: int):
+        """After a turn: count down to sending the draft, from the end of the read-back."""
+        settings, draft = self.effective_settings(sid), self.draft(sid)
+        if not settings["autosend"] or sid not in self._owner or not draft or not draft["text"].strip():
+            return
+        if self._starts[sid] != started:  # the user is already speaking again
+            self._interrupted.add(sid)
+            return
+        in_ms = round(self._readback_left(sid) * 1000) + settings["autosend_ms"]
+        self.publish(sid, {"type": "autosend", "in_ms": in_ms, "draft_version": draft["version"]})
+        self._autosend[sid] = self.spawn(self._autosend_after(sid, in_ms / 1000, draft["version"]))
+
+    def _readback_left(self, sid) -> float:
+        """Seconds until the speech already sent to the widget has been played."""
+        return max(0.0, self._readback.get(sid, 0.0) - asyncio.get_running_loop().time())
+
+    async def _autosend_after(self, sid, seconds: float, version: int):
+        await asyncio.sleep(seconds)
+        replying = sid in self._replying  # read before waiting for the lock a reply may hold
+        async with self._locks[sid]:
+            if self._autosend.get(sid) is not asyncio.current_task():
+                return
+            del self._autosend[sid]  # from here on it can no longer be cancelled
+            draft = self.draft(sid)
+            if not (draft and draft["version"] == version and self.session(sid)["mode"] == "converse"):
+                return
+            if replying or self._readback_left(sid):
+                # Never send over a reply being rewritten or read aloud: count down again after it.
+                self._arm_autosend(sid, self._starts[sid])
+                return
+            await self._send_by_voice(sid, "countdown")
+            self.publish(sid, self.state_message(sid))
+
     # speech out
     def voice_settings(self, session: dict) -> tuple[str, float, bool]:
         v = session["voice_settings"]
         enabled = session["mode"] != "dictate" and v.get("tts_enabled", True)
         return v.get("voice") or self.tts.default_voice, v.get("speed", 1.0), enabled
+
+    def voice_gender(self, sid) -> str | None:
+        """The gender of the voice this session speaks with, if the engine knows it."""
+        voice = self.voice_settings(self.session(sid))[0]
+        return next((v.gender for v in self.tts.voices() if v.id == voice), None)
 
     def synth(self, text: str, voice: str, speed: float) -> bytes:
         with self.tts_lock:
@@ -302,6 +367,11 @@ class Core:
                 self.publish(sid, {"type": "audio", **about, "wav_b64": base64.b64encode(wav).decode(),
                                    "sample_rate": self.tts.sample_rate, "seq": seq,
                                    "last": seq == len(chunks) - 1})
+                # When the widget will have played this: after what is queued, plus the pause.
+                gap = max(0, pause - self.config.tts_join_silence_ms) / 1000 if seq else 0
+                queued = self._readback.get(sid, 0.0) + gap
+                self._readback[sid] = max(queued, asyncio.get_running_loop().time()) + \
+                    (len(wav) - 44) / 2 / self.tts.sample_rate
         finally:
             self._speaking.pop(speech_id, None)
             self._cancelled.discard(speech_id)
@@ -320,6 +390,8 @@ class Core:
         if mode == "converse" and s["consumer"] not in self.plugins:
             raise ConversationError(409, "converse needs a plugin for this consumer")
         self.store.update_session(sid, mode=mode, updated_at=int(self.clock()))
+        if mode != "converse":
+            self.cancel_autosend(sid, "tap")
         self.publish(sid, self.state_message(sid))
 
     def set_voice(self, sid, change: dict) -> dict:
@@ -339,7 +411,12 @@ class Core:
             if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not SPEED[0] <= speed <= SPEED[1]:
                 raise rejected(f"speed must be between {SPEED[0]} and {SPEED[1]}")
             settings["speed"] = float(speed)
-        for key in ("tts_enabled", "barge", "handsfree"):
+        if change.get("autosend_ms") is not None:
+            ms = change["autosend_ms"]
+            if type(ms) is not int or not AUTOSEND_MS[0] <= ms <= AUTOSEND_MS[1]:
+                raise rejected(f"autosend_ms must be a whole number {AUTOSEND_MS[0]}..{AUTOSEND_MS[1]}")
+            settings["autosend_ms"] = ms
+        for key in ("tts_enabled", "barge", "handsfree", "autosend"):
             if change.get(key) is not None:
                 if not isinstance(change[key], bool):
                     raise rejected(f"{key} must be true or false")
@@ -351,6 +428,8 @@ class Core:
                 raise rejected(str(e)) from None
         settings.update(tts_engine=self.tts.id, tts_model=self.tts.model)
         self.store.update_session(sid, voice_settings=settings)
+        if settings.get("autosend") is False:
+            self.cancel_autosend(sid, "tap")
         return self.settings_message(sid, saved=True)
 
     # plugin context and the claude process
@@ -444,9 +523,10 @@ class Core:
     # what the user does
     async def utterance(self, sid, text: str):
         """One finished utterance. `state` is always the last message of the turn."""
+        started = self._starts[sid]  # read before waiting: a later start supersedes this turn
         async with self._locks[sid]:
             try:
-                await self._utterance(sid, text.strip())
+                await self._utterance(sid, text.strip(), started)
             except (ConversationError, DriverError, PluginError) as e:
                 log.warning("turn failed: %s", e)
                 self.publish(sid, {"type": "error", "message": str(e)})
@@ -455,7 +535,7 @@ class Core:
                 self.publish(sid, {"type": "error", "message": "internal error"})
             self.publish(sid, self.state_message(sid))
 
-    async def _utterance(self, sid, text: str):
+    async def _utterance(self, sid, text: str, started: int):
         mode = self.session(sid)["mode"]
         self.publish(sid, {"type": "user_final", "text": text})
         if not text:
@@ -467,6 +547,11 @@ class Core:
         if mode == "dictate":
             self._set_draft(sid, f"{before} {text}".strip())
             return
+        interrupted = sid in self._interrupted
+        self._interrupted.discard(sid)
+        if interrupted and mode == "converse" and self.effective_settings(sid)["autosend"] \
+                and (commands.is_cancel_word(text) or commands.is_hold_back(text)):
+            return  # it only stops the countdown: not part of the draft, nothing to ask the model
         speaking: list[asyncio.Task] = []
 
         def say(words):
@@ -478,30 +563,36 @@ class Core:
             if not speaking:
                 say(turn.say)
             self.store.add_turn(sid, "voice", turn.say, self.clock(), engine=self.tts.id)
-            closing = turn.send or turn.final
+            send, draft = turn.send, turn.draft
+            closing = send or turn.final
             # A turn that closes the draft must not also empty it.
-            if turn.draft is not None and turn.draft != before and not (closing and not turn.draft.strip()):
-                self._set_draft(sid, turn.draft)
+            if draft is not None and draft != before and not (closing and not draft.strip()):
+                self._set_draft(sid, draft)
             # The mode may have been switched while claude was thinking: both must agree.
             now_mode = self.session(sid)["mode"]
-            if mode == now_mode == "converse" and turn.send:
+            if mode == now_mode == "converse" and send:
                 await asyncio.gather(*speaking)
-                await self._send_by_voice(sid)
+                await self._send_by_voice(sid, "model")
             elif mode == now_mode == "talk-through" and closing:
                 if self.draft_text(sid).strip():
                     self._finalize(sid)
                 else:
                     await self._notice(sid, NOTHING)
+            elif mode == now_mode == "converse" and turn.arm and turn.draft is not None \
+                    and not commands.holds_back_send(text):  # "don't send yet" never leads to a send
+                await asyncio.gather(*speaking)
+                self._arm_autosend(sid, started)
         finally:
             await asyncio.gather(*speaking)
 
     def _set_draft(self, sid, text: str):
+        self.cancel_autosend(sid, "draft")
         version = self.store.set_draft(sid, text, self.clock())
         self.publish(sid, {"type": "draft", "version": version, "text": text})
 
-    async def _send_by_voice(self, sid):
+    async def _send_by_voice(self, sid, cause: str):
         try:
-            await self._deliver(sid)
+            await self._deliver(sid, cause)
         except ConversationError as e:
             if e.status == 409:
                 await self._notice(sid, NOTHING)
@@ -509,33 +600,38 @@ class Core:
             self.publish(sid, {"type": "error", "message": str(e)})
             await self._notice(sid, SEND_FAILED)
 
-    async def _deliver(self, sid) -> dict:
-        """The only place a plugin is asked to send. Reached from the user's speech or the Send button."""
+    async def _deliver(self, sid, cause: str) -> dict:
+        """The only place a plugin is asked to send. Reached from the user's speech, a countdown or
+        the Send button; `cause` says which, for the log."""
         s = self.session(sid)
         text = self.draft_text(sid)
         if s["mode"] != "converse":
             raise ConversationError(409, "send is only available in converse mode")
         if not text.strip():
             raise ConversationError(409, "there is no draft to send")
+        self.cancel_autosend(sid, "draft")  # sent another way first
         plugin = self.plugins[s["consumer"]]
         ref = f"mv-{uuid.uuid4().hex}"
         version = self.store.mark_sent(sid, ref, s["consumer"], self.clock())
         try:
-            await plugin.deliver(s["target"], text, s["owner"], sid, ref)
+            held = await plugin.deliver(s["target"], text, s["owner"], sid, ref)
         except BaseException as e:
             self.store.unsend(sid, ref)
             if isinstance(e, PluginError):
                 raise ConversationError(502, str(e)) from None
             raise
+        if held:
+            self.store.mark_held(ref)
+        log.info("sent ref=%s cause=%s", ref, cause)  # never the text, the draft or the target
         self.store.add_turn(sid, "sent", text, self.clock(), draft_version=version)
         sent = {"ref": ref, "draft_version": version}
         self.publish(sid, {"type": "sent", **sent})
-        await self._notice(sid, SENT)
+        await self._notice(sid, HELD if held else SENT)
         return sent
 
     async def send(self, sid) -> dict:
         async with self._locks[sid]:
-            sent = await self._deliver(sid)
+            sent = await self._deliver(sid, "button")
             self.publish(sid, self.state_message(sid))
             return sent
 
@@ -556,29 +652,40 @@ class Core:
             return {"text": text}
 
     # what the target does
-    async def reply(self, sid, ref: str, raw: str | None, source: str):
+    async def reply(self, sid, ref: str, raw: str | None, source: str, undelivered: bool = False):
         """Speak a target's reply. The reply is untrusted: this path can only produce words. It
-        never reads or writes the draft and cannot reach `_deliver`."""
-        async with self._locks[sid]:
-            mode = self.session(sid)["mode"]
-            spoken, kind = None, "reply"
-            if mode != "dictate":
-                if not raw:
-                    spoken, kind = NO_TEXT, "notice"
-                else:
-                    try:
-                        spoken = prompt.parse_reply_turn(await self._ask(sid, prompt.target_reply(raw)))
-                    except (DriverError, PluginError, ConversationError) as e:
-                        log.warning("reply rewrite failed: %s", e)
-                        self.publish(sid, {"type": "error", "message": str(e)})
-            speech_id = uuid.uuid4().hex if spoken else None  # named in `reply`, so it can be replayed
-            if spoken:
-                self.store.add_turn(sid, "reply_spoken", spoken, self.clock(), engine=self.tts.id)
-                self.publish(sid, {"type": "say", "text": spoken, "kind": kind})
-            self.publish(sid, {"type": "reply", "ref": ref, "raw": raw, "spoken": spoken, "source": source} |
-                         ({"id": speech_id} if speech_id else {}))
-            if spoken:
-                await self._audio(sid, spoken, kind, ref, speech_id)
-            elif mode != "dictate":
-                await self._notice(sid, NOT_SUMMARISED, ref)
-            self.publish(sid, self.state_message(sid))
+        never reads or writes the draft and cannot reach `_deliver`. It does not stop a countdown,
+        but one that ends meanwhile waits and starts again (`_autosend_after`)."""
+        self._replying[sid] = self._replying.get(sid, 0) + 1
+        try:
+            async with self._locks[sid]:
+                await self._reply(sid, ref, raw, source, undelivered)
+        finally:
+            self._replying[sid] -= 1
+            if not self._replying[sid]:
+                del self._replying[sid]
+
+    async def _reply(self, sid, ref: str, raw: str | None, source: str, undelivered: bool):
+        mode = self.session(sid)["mode"]
+        spoken, kind = None, "reply"
+        if mode != "dictate":
+            if not raw:
+                spoken, kind = UNDELIVERED if undelivered else NO_TEXT, "notice"
+            else:
+                try:
+                    asked = prompt.target_reply(raw, self.voice_gender(sid))
+                    spoken = prompt.parse_reply_turn(await self._ask(sid, asked))
+                except (DriverError, PluginError, ConversationError) as e:
+                    log.warning("reply rewrite failed: %s", e)
+                    self.publish(sid, {"type": "error", "message": str(e)})
+        speech_id = uuid.uuid4().hex if spoken else None  # named in `reply`, so it can be replayed
+        if spoken:
+            self.store.add_turn(sid, "reply_spoken", spoken, self.clock(), engine=self.tts.id)
+            self.publish(sid, {"type": "say", "text": spoken, "kind": kind})
+        self.publish(sid, {"type": "reply", "ref": ref, "raw": raw, "spoken": spoken, "source": source} |
+                     ({"id": speech_id} if speech_id else {}))
+        if spoken:
+            await self._audio(sid, spoken, kind, ref, speech_id)
+        elif mode != "dictate":
+            await self._notice(sid, NOT_SUMMARISED, ref)
+        self.publish(sid, self.state_message(sid))
