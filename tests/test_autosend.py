@@ -393,8 +393,6 @@ def test_the_brake_holds_content_that_looks_like_a_hold_back(client, connect, wo
 
 # One log line for each send, naming what caused it and nothing that was said.
 @pytest.mark.parametrize("cause, words", [("model", ["restart zebra", "ship it"]),
-                                          ("phrase", ["restart zebra ส่งเลย"]),
-                                          ("model+phrase", ["restart zebra", "send it"]),
                                           ("button", ['autosend="hold"']),
                                           ("countdown", ["restart zebra"])])
 def test_each_send_logs_its_cause_and_no_text(client, connect, world, caplog, cause, words):

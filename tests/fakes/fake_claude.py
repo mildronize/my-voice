@@ -45,7 +45,7 @@ def answer(payload):
             del reply["autosend"]
         else:
             reply["autosend"] = json.loads(value)
-    if text in ("send it", "ship it"):   # "ship it" is no send phrase: only the model hears a send
+    if text in ("send it", "ship it"):   # the model hears a send
         reply["send"] = True
     elif text == "done":
         reply["final"] = True

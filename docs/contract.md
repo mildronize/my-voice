@@ -173,9 +173,8 @@ Reply JSON: `{"say": "...", "draft": "...", "send": false, "final": false, "auto
   means hold. It never sends by itself.
 - `say` first, so TTS can start before the draft finishes.
 - `send` is honoured only on a turn whose input is the user's own speech, in
-  `converse`. my-voice also sends, in `converse` only, when the user's utterance ends with a plain
-  send phrase that nothing before it turns into part of the message (`commands.py`); it then
-  removes the phrase from the draft. Unreadable model output never sends. On a reply-rewrite turn `send`, `final`, `draft` and `autosend` are ignored:
+  `converse`. Only the model's `send`, the Send button and an auto-send countdown (11.5) send: no
+  words are matched to send. Unreadable model output never sends. On a reply-rewrite turn `send`, `final`, `draft` and `autosend` are ignored:
   a crew reply is untrusted text and must not be able to send or edit a draft.
 - A reply-rewrite turn is given the raw reply marked as data and returns `say` only.
   `say` speaks as the target, in the first person, without narrating. The turn also carries
@@ -410,7 +409,7 @@ sent, or the user's utterance holds back (below). Words can only stop a countdow
 the hold-back rule wins over `"arm"`. A reply never starts one.
 
 Each delivered send is logged as one line, `sent ref=<ref> cause=<cause>`, where the cause is
-`model`, `phrase`, `model+phrase`, `button` or `countdown`. The line has no text, draft or target.
+`model`, `button` or `countdown`. The line has no text, draft or target.
 
 A crew reply never stops a countdown, and the draft is never sent over a reply. When a countdown
 ends while a reply is still being rewritten, or while the server's estimate says the reply (or any

@@ -561,12 +561,7 @@ class Core:
             if not speaking:
                 say(turn.say)
             self.store.add_turn(sid, "voice", turn.say, self.clock(), engine=self.tts.id)
-            # A send phrase the model missed, in the user's own words. Unreadable output
-            # (no draft) still means "do nothing".
-            heard_send = mode == "converse" and turn.draft is not None and commands.asks_to_send(text)
-            send, draft = turn.send or heard_send, turn.draft
-            if heard_send and draft != before:  # only what this turn added can hold the phrase
-                draft = commands.without_send_phrase(draft)
+            send, draft = turn.send, turn.draft
             closing = send or turn.final
             # A turn that closes the draft must not also empty it.
             if draft is not None and draft != before and not (closing and not draft.strip()):
@@ -575,8 +570,7 @@ class Core:
             now_mode = self.session(sid)["mode"]
             if mode == now_mode == "converse" and send:
                 await asyncio.gather(*speaking)
-                cause = "model+phrase" if turn.send and heard_send else "model" if turn.send else "phrase"
-                await self._send_by_voice(sid, cause)
+                await self._send_by_voice(sid, "model")
             elif mode == now_mode == "talk-through" and closing:
                 if self.draft_text(sid).strip():
                     self._finalize(sid)
