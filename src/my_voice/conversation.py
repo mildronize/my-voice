@@ -37,6 +37,7 @@ SENT = "ส่งแล้วค่ะ"
 HELD = "ส่งแล้ว รอ crew ว่างอยู่ค่ะ"   # the target keeps the message until it is let in
 NOTHING = "ยังไม่มีข้อความค่ะ"
 SEND_FAILED = "ส่งไม่สำเร็จค่ะ ข้อความยังอยู่นะคะ"
+UNDELIVERED = "ข้อความยังไม่ถึง crew ค่ะ ปลายทางไม่อยู่แล้ว"
 NO_TEXT = "ปลายทางหยุดหรือว่างอยู่ แต่ไม่มีคำตอบที่อ่านได้ค่ะ"
 NOT_SUMMARISED = "มีคำตอบกลับมาแล้ว แต่สรุปเป็นเสียงไม่ได้ ดูข้อความได้เลยค่ะ"
 
@@ -651,25 +652,25 @@ class Core:
             return {"text": text}
 
     # what the target does
-    async def reply(self, sid, ref: str, raw: str | None, source: str):
+    async def reply(self, sid, ref: str, raw: str | None, source: str, undelivered: bool = False):
         """Speak a target's reply. The reply is untrusted: this path can only produce words. It
         never reads or writes the draft and cannot reach `_deliver`. It does not stop a countdown,
         but one that ends meanwhile waits and starts again (`_autosend_after`)."""
         self._replying[sid] = self._replying.get(sid, 0) + 1
         try:
             async with self._locks[sid]:
-                await self._reply(sid, ref, raw, source)
+                await self._reply(sid, ref, raw, source, undelivered)
         finally:
             self._replying[sid] -= 1
             if not self._replying[sid]:
                 del self._replying[sid]
 
-    async def _reply(self, sid, ref: str, raw: str | None, source: str):
+    async def _reply(self, sid, ref: str, raw: str | None, source: str, undelivered: bool):
         mode = self.session(sid)["mode"]
         spoken, kind = None, "reply"
         if mode != "dictate":
             if not raw:
-                spoken, kind = NO_TEXT, "notice"
+                spoken, kind = UNDELIVERED if undelivered else NO_TEXT, "notice"
             else:
                 try:
                     asked = prompt.target_reply(raw, self.voice_gender(sid))

@@ -120,3 +120,22 @@ def test_a_session_with_a_held_send_is_not_purged_before_its_reply(client, conne
         assert post_event(client, reply(ref)).status_code == 200
         got = drain_reply(v)
     assert of(got, "reply")[0]["spoken"] and of(got, "audio")
+
+
+GONE = "ข้อความยังไม่ถึง crew ค่ะ ปลายทางไม่อยู่แล้ว"
+NO_TEXT = "ปลายทางหยุดหรือว่างอยู่ แต่ไม่มีคำตอบที่อ่านได้ค่ะ"
+
+
+@pytest.mark.parametrize("extra, spoken", [({"undelivered": True}, GONE), ({}, NO_TEXT),
+                                           ({"undelivered": False}, NO_TEXT), ({"undelivered": "true"}, NO_TEXT),
+                                           ({"undelivered": 1}, NO_TEXT), ({"undelivered": None}, NO_TEXT)])
+def test_a_message_that_never_arrived_is_said_so_only_on_a_true_flag(client, connect, world, extra, spoken):
+    hold(world)
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        ref = of(send(v), "sent")[0]["ref"]
+        event = reply(ref, None, source="status", status="stopped") | extra
+        assert post_event(client, event).status_code == 200
+        got = drain_reply(v)
+    assert of(got, "say")[0]["text"] == spoken and of(got, "reply")[0]["spoken"] == spoken
+    assert of(got, "speech")[0]["text"] == spoken and got[-1]["state"] == "idle"

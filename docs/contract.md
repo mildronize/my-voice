@@ -83,6 +83,7 @@ with a human-readable message.
 {"type":"reply_done","ref":"mv-...","target":"ship:crew","source":"hook","text":"raw reply or null","status":null}
 ```
 `source`: `hook` | `status`. `status`: `null` | `idle` | `stopped`.
+An optional `undelivered: true` (section 8) says the message never reached its target, which is gone.
 
 Headers: `X-MyVoice-Consumer: typ-fleet`, `X-MyVoice-Timestamp: <unix seconds>`,
 `X-MyVoice-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>`.
@@ -191,7 +192,9 @@ changes the draft (D12). State: `awaiting_reply` while any sent ref that is not 
 A held send does not make the session wait: the microphone stays open, the user can compose and send
 something else, and the held reply is spoken when it comes.
 A `reply_done` with no text produces a spoken notice that the crew stopped or
-went idle without a readable reply.
+went idle without a readable reply. With
+`"undelivered": true` (section 8) the notice is "ข้อความยังไม่ถึง crew ค่ะ ปลายทางไม่อยู่แล้ว"
+instead. Only the exact value `true` counts.
 
 ## 8. typ-fleet side
 
@@ -243,7 +246,13 @@ Held sends: when the crew is in focus mode, shipd keeps the message and answers 
 crew that is not running. `deliver` then returns `{"ref": ..., "held": true}`; otherwise the field is
 absent, and an older plugin never sends it. The reply watch of a held message waits without a time
 limit, with no `status` report, and becomes active when the message is let in or the focus is
-released. Two messages with different refs are both kept, even with the same text.
+released. A crew that is only stopped can still be let in, so its watch keeps waiting. If the crew is
+retired, or the maid dismissed, while the message is held, the watch ends with one `reply_done`:
+`source: "status"`, `status: "stopped"`, no text, and the added field `"undelivered": true`. The
+status is one an older my-voice accepts; it ignores the field.
+
+Two messages with different refs are both kept, even with the same text, unless the re-send is
+urgent. When two merge, a new ref replaces the old one.
 
 Fleet UI routes (bearer auth required whenever auth is on, `owner` = verified `sub`):
 - `GET /v1/voice` -> `{enabled, endpoint}`

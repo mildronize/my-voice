@@ -30,5 +30,6 @@ def accept_event(core: Core, headers, body: bytes) -> dict:
     raw = text if text and text.strip() else None
     if raw:  # stored before we answer 200, so a restart cannot lose it
         core.store.add_turn(row["session_id"], "reply_raw", raw, core.clock(), draft_version=row["draft_version"])
-    core.spawn(core.reply(row["session_id"], ref, raw, source))
+    undelivered = event.get("undelivered") is True  # the message never reached the target, now gone
+    core.spawn(core.reply(row["session_id"], ref, raw, source, undelivered))
     return {"ok": True}
