@@ -187,8 +187,9 @@ published and the draft is closed. The spoken notice is "ส่งแล้ว �
 ref has no reply.
 
 A reply that arrives while the user is drafting is appended as turns and never
-changes the draft (D12). State: `awaiting_reply` while any sent ref has no reply. Whether a held
-ref counts is one setting in the server (`HELD_COUNTS_AS_WAITING`); it counts by default.
+changes the draft (D12). State: `awaiting_reply` while any sent ref that is not held has no reply.
+A held send does not make the session wait: the microphone stays open, the user can compose and send
+something else, and the held reply is spoken when it comes.
 A `reply_done` with no text produces a spoken notice that the crew stopped or
 went idle without a readable reply.
 

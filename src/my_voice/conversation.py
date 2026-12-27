@@ -35,8 +35,6 @@ CONTEXT_TTL = 600
 
 SENT = "ส่งแล้วค่ะ"
 HELD = "ส่งแล้ว รอ crew ว่างอยู่ค่ะ"   # the target keeps the message until it is let in
-# Does a held message count as `awaiting_reply` (hands-free then ignores the mic)?
-HELD_COUNTS_AS_WAITING = True
 NOTHING = "ยังไม่มีข้อความค่ะ"
 SEND_FAILED = "ส่งไม่สำเร็จค่ะ ข้อความยังอยู่นะคะ"
 NO_TEXT = "ปลายทางหยุดหรือว่างอยู่ แต่ไม่มีคำตอบที่อ่านได้ค่ะ"
@@ -198,7 +196,7 @@ class Core:
     def state_message(self, sid) -> dict:
         """Recomputes the state, so it can never drift from the refs and draft it describes."""
         s = self.session(sid)
-        if self.store.pending_refs(sid, held=HELD_COUNTS_AS_WAITING):
+        if self.store.awaited_refs(sid):
             state = "awaiting_reply"
         else:
             state = "drafting" if self.draft_text(sid).strip() else "idle"

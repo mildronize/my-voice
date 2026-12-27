@@ -187,11 +187,13 @@ class Store:
         with self.lock:
             self.db.execute("INSERT OR IGNORE INTO held_refs(ref) SELECT ref FROM refs WHERE ref=?", (ref,))
 
-    def pending_refs(self, sid, held: bool = True) -> int:
-        """Sent messages without a reply; with `held` false, those the target keeps are left out."""
-        rest = "" if held else " AND ref NOT IN (SELECT ref FROM held_refs)"
-        return self._one("SELECT COUNT(*) AS n FROM refs WHERE session_id=? AND replied_at IS NULL" + rest,
-                         sid)["n"]
+    def pending_refs(self, sid) -> int:
+        return self._one("SELECT COUNT(*) AS n FROM refs WHERE session_id=? AND replied_at IS NULL", sid)["n"]
+
+    def awaited_refs(self, sid) -> int:
+        """Pending refs the user waits on: not those the target keeps for later."""
+        return self._one("SELECT COUNT(*) AS n FROM refs WHERE session_id=? AND replied_at IS NULL "
+                         "AND ref NOT IN (SELECT ref FROM held_refs)", sid)["n"]
 
     # turns
     def add_turn(self, sid, kind, text, now, draft_version=None, engine=None):

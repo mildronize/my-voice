@@ -4,7 +4,7 @@ import pytest
 from conftest import bearer, new_session, of
 from test_events import drain_reply, post_event, reply
 
-from my_voice import conversation, retention
+from my_voice import retention
 from my_voice.store import Store
 
 HELD = "ส่งแล้ว รอ crew ว่างอยู่ค่ะ"
@@ -58,25 +58,44 @@ def test_the_send_button_says_held_too(client, connect, world):
     assert notices(v.seen) == [HELD]
 
 
-@pytest.mark.parametrize("counts, state", [(True, "awaiting_reply"), (False, "idle")])
-def test_whether_a_held_send_counts_as_waiting_is_one_setting(client, connect, world, monkeypatch,
-                                                              counts, state):
-    monkeypatch.setattr(conversation, "HELD_COUNTS_AS_WAITING", counts)
+def test_a_held_send_does_not_count_as_waiting_for_a_reply(client, connect, world):
     hold(world)
     sid, token, _ = new_session(client)
     with connect(sid, token) as v:
         turn = send(v)
-        assert turn[-1]["state"] == state and state_of(client, sid, token) == state
+        assert turn[-1]["state"] == "idle" and state_of(client, sid, token) == "idle"   # the mic stays open
         post_event(client, reply(of(turn, "sent")[0]["ref"]))
         assert drain_reply(v)[-1]["state"] == "idle"
 
 
-@pytest.mark.parametrize("counts", [True, False])
-def test_a_send_that_was_delivered_always_counts_as_waiting(client, connect, monkeypatch, counts):
-    monkeypatch.setattr(conversation, "HELD_COUNTS_AS_WAITING", counts)
+def test_a_send_that_was_delivered_counts_as_waiting(client, connect):
     sid, token, _ = new_session(client)
     with connect(sid, token) as v:
         assert send(v)[-1]["state"] == "awaiting_reply"
+
+
+@pytest.mark.parametrize("second_is_held", [True, False])
+def test_a_second_draft_can_be_sent_while_the_first_is_held(client, connect, world, second_is_held):
+    hold(world)
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        first = of(send(v), "sent")[0]["ref"]
+        if not second_is_held:
+            (world.plugin_dir / "deliver-held").unlink()
+        v.say_utterance("check the logs")
+        turn = v.say_utterance("send it")
+        second = of(turn, "sent")[0]["ref"]
+        assert turn[-1]["state"] == ("idle" if second_is_held else "awaiting_reply")
+        replies = []
+        for ref, text in [(second, "the logs are clean"), (first, "restarted")]:
+            post_event(client, reply(ref, text))
+            replies += drain_reply(v)
+            post_event(client, reply(ref, text))        # a second event for a ref says nothing
+        v.say_utterance("thanks")                        # anything more that was queued arrives first
+    assert [r["ref"] for r in of(v.seen, "reply")] == [second, first]
+    spoken = [r["spoken"] for r in of(replies, "reply")]
+    assert [m["text"] for m in of(v.seen, "speech") if m["kind"] == "reply"] == spoken
+    assert [c["args"]["text"] for c in world.calls("deliver")] == ["restart the service", "check the logs"]
 
 
 def test_that_a_send_was_held_survives_a_restart(client, connect, world):
@@ -84,16 +103,12 @@ def test_that_a_send_was_held_survives_a_restart(client, connect, world):
     sid, token, _ = new_session(client)
     with connect(sid, token) as v:
         send(v)
-    core = client.app.state.core
-    again = Store(core.config.data_dir / "my-voice.db")
-    assert again.pending_refs(sid) == 1 and again.pending_refs(sid, held=False) == 0
+    again = Store(client.app.state.core.config.data_dir / "my-voice.db")
+    assert again.awaited_refs(sid) == 0
     again.close()
 
 
-@pytest.mark.parametrize("counts", [True, False])
-def test_a_session_with_a_held_send_is_not_purged_before_its_reply(client, connect, world,
-                                                                   monkeypatch, counts):
-    monkeypatch.setattr(conversation, "HELD_COUNTS_AS_WAITING", counts)
+def test_a_session_with_a_held_send_is_not_purged_before_its_reply(client, connect, world):
     hold(world)
     sid, token, _ = new_session(client)
     core = client.app.state.core
