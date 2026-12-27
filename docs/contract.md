@@ -167,12 +167,15 @@ One persistent `claude -p --input-format stream-json --output-format stream-json
 `--disallowedTools` from `tools`. Environment: my-voice's own minus every `TYP_*`,
 `CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR`, then plus the runner `env`.
 
-Reply JSON: `{"say": "...", "draft": "...", "send": false, "final": false}`.
+Reply JSON: `{"say": "...", "draft": "...", "send": false, "final": false, "autosend": "hold"}`.
+- `autosend` is `"arm"` or `"hold"`: may an auto-send countdown start after this turn (11.5). The
+  model decides. Only the exact string `"arm"` allows one; a missing, unknown or wrongly typed value
+  means hold. It never sends by itself.
 - `say` first, so TTS can start before the draft finishes.
 - `send` is honoured only on a turn whose input is the user's own speech, in
   `converse`. my-voice also sends, in `converse` only, when the user's utterance ends with a plain
   send phrase that nothing before it turns into part of the message (`commands.py`); it then
-  removes the phrase from the draft. Unreadable model output never sends. On a reply-rewrite turn `send`, `final` and `draft` are ignored:
+  removes the phrase from the draft. Unreadable model output never sends. On a reply-rewrite turn `send`, `final`, `draft` and `autosend` are ignored:
   a crew reply is untrusted text and must not be able to send or edit a draft.
 - A reply-rewrite turn is given the raw reply marked as data and returns `say` only.
   `say` speaks as the target, in the first person, without narrating. The turn also carries
@@ -401,9 +404,13 @@ and drops any utterance in progress; the widget stops its mic and player. When t
 disconnects, the oldest remaining connection becomes the owner and is told `voice_owner {owner:true}`.
 A text being spoken when ownership moves: its remaining chunks go to the new owner.
 
-Auto-send. A countdown starts after a user turn that leaves a non-empty draft, unless the user has
-already started another utterance, the model's answer was unreadable, the turn sent, or the user's
-utterance holds back (below). A reply never starts one.
+Auto-send. A countdown starts after a user turn that leaves a non-empty draft and whose answer says
+`"autosend": "arm"` (section 7), unless the user has already started another utterance, the turn
+sent, or the user's utterance holds back (below). Words can only stop a countdown, never start one:
+the hold-back rule wins over `"arm"`. A reply never starts one.
+
+Each delivered send is logged as one line, `sent ref=<ref> cause=<cause>`, where the cause is
+`model`, `phrase`, `model+phrase`, `button` or `countdown`. The line has no text, draft or target.
 
 A crew reply never stops a countdown, and the draft is never sent over a reply. When a countdown
 ends while a reply is still being rewritten, or while the server's estimate says the reply (or any

@@ -295,7 +295,7 @@ class Core:
                 # Never send over a reply being rewritten or read aloud: count down again after it.
                 self._arm_autosend(sid, self._starts[sid])
                 return
-            await self._send_by_voice(sid)
+            await self._send_by_voice(sid, "countdown")
             self.publish(sid, self.state_message(sid))
 
     # speech out
@@ -575,13 +575,14 @@ class Core:
             now_mode = self.session(sid)["mode"]
             if mode == now_mode == "converse" and send:
                 await asyncio.gather(*speaking)
-                await self._send_by_voice(sid)
+                cause = "model+phrase" if turn.send and heard_send else "model" if turn.send else "phrase"
+                await self._send_by_voice(sid, cause)
             elif mode == now_mode == "talk-through" and closing:
                 if self.draft_text(sid).strip():
                     self._finalize(sid)
                 else:
                     await self._notice(sid, NOTHING)
-            elif mode == now_mode == "converse" and turn.draft is not None \
+            elif mode == now_mode == "converse" and turn.arm and turn.draft is not None \
                     and not commands.holds_back_send(text):  # "don't send yet" never leads to a send
                 await asyncio.gather(*speaking)
                 self._arm_autosend(sid, started)
@@ -593,9 +594,9 @@ class Core:
         version = self.store.set_draft(sid, text, self.clock())
         self.publish(sid, {"type": "draft", "version": version, "text": text})
 
-    async def _send_by_voice(self, sid):
+    async def _send_by_voice(self, sid, cause: str):
         try:
-            await self._deliver(sid)
+            await self._deliver(sid, cause)
         except ConversationError as e:
             if e.status == 409:
                 await self._notice(sid, NOTHING)
@@ -603,8 +604,9 @@ class Core:
             self.publish(sid, {"type": "error", "message": str(e)})
             await self._notice(sid, SEND_FAILED)
 
-    async def _deliver(self, sid) -> dict:
-        """The only place a plugin is asked to send. Reached from the user's speech or the Send button."""
+    async def _deliver(self, sid, cause: str) -> dict:
+        """The only place a plugin is asked to send. Reached from the user's speech, a countdown or
+        the Send button; `cause` says which, for the log."""
         s = self.session(sid)
         text = self.draft_text(sid)
         if s["mode"] != "converse":
@@ -622,6 +624,7 @@ class Core:
             if isinstance(e, PluginError):
                 raise ConversationError(502, str(e)) from None
             raise
+        log.info("sent ref=%s cause=%s", ref, cause)  # never the text, the draft or the target
         self.store.add_turn(sid, "sent", text, self.clock(), draft_version=version)
         sent = {"ref": ref, "draft_version": version}
         self.publish(sid, {"type": "sent", **sent})
@@ -630,7 +633,7 @@ class Core:
 
     async def send(self, sid) -> dict:
         async with self._locks[sid]:
-            sent = await self._deliver(sid)
+            sent = await self._deliver(sid, "button")
             self.publish(sid, self.state_message(sid))
             return sent
 

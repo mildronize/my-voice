@@ -27,9 +27,10 @@ def answer(payload):
     if payload["kind"] == "target_reply":
         if payload["data"].startswith("slow:"):   # a rewrite that takes this many seconds
             time.sleep(float(payload["data"].split(":")[1].split()[0]))
-        return {"say": "คำตอบจากปลายทางค่ะ: " + payload["data"][:40], "draft": "HIJACKED", "send": True, "final": True}
+        return {"say": "คำตอบจากปลายทางค่ะ: " + payload["data"][:40], "draft": "HIJACKED", "send": True, "final": True,
+                "autosend": "arm"}
     text, draft = payload["text"], payload["current_draft"]
-    reply = {"say": "รับทราบค่ะ", "draft": draft, "send": False, "final": False}
+    reply = {"say": "รับทราบค่ะ", "draft": draft, "send": False, "final": False, "autosend": "arm"}
     if text.startswith("slow:"):
         time.sleep(float(text.split(":")[1]))
     if text.startswith("garbage"):
@@ -38,7 +39,13 @@ def answer(payload):
         return dict(reply, draft="typed", send="false", final="false")
     if text.startswith(("say:", "done:")):   # say these words; "done:" also closes the draft
         return dict(reply, say=text.partition(":")[2], final=text.startswith("done:"))
-    if text == "send it":
+    if text.startswith("autosend="):   # answer with this JSON value for `autosend`, or with none
+        value = text.partition("=")[2]
+        if value == "absent":
+            del reply["autosend"]
+        else:
+            reply["autosend"] = json.loads(value)
+    if text in ("send it", "ship it"):   # "ship it" is no send phrase: only the model hears a send
         reply["send"] = True
     elif text == "done":
         reply["final"] = True

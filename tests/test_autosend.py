@@ -1,11 +1,14 @@
 """Converse with `autosend` on (contract section 11.5): the draft is sent after a countdown that any
 speech, cancel word, draft change or tap stops."""
 import base64
+import logging
 import time
 
 import pytest
 from conftest import World, bearer, new_session, of
 from test_events import drain_reply, post_event, reply, send_one
+
+from my_voice.prompt import parse_user_turn
 
 MS = 500
 
@@ -338,3 +341,75 @@ def test_the_countdown_started_again_after_a_reply_still_cancels(client, connect
         assert v.until("autosend_cancel")["reason"] == reason
         time.sleep(MS / 1000 + 0.6)
     assert [c["args"]["text"] for c in world.calls("deliver")] == ["restart the service"]
+
+
+# The model decides whether a countdown starts: only "arm" does.
+NOT_ARM = ['"hold"', "absent", '"ARM"', '"arm "', "true", "1", "null", '["arm"]', '{"arm": true}']
+
+
+@pytest.mark.parametrize("value", NOT_ARM)
+def test_only_arm_starts_a_countdown(client, connect, world, value):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        turn_on(v)
+        turn = v.say_utterance(f"autosend={value}")
+        nothing_is_sent(client, sid, world)
+    assert of(turn, "draft") and not of(turn, "autosend")
+
+
+def test_arm_starts_a_countdown(client, connect):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        turn_on(v, 5000)
+        assert of(v.say_utterance('autosend="arm"'), "autosend")
+
+
+@pytest.mark.parametrize("answer, arm", [('{"autosend": "arm"}', True), ('{"autosend": "hold"}', False),
+                                         ('{"autosend": true}', False), ('{"autosend": "Arm"}', False),
+                                         ("{}", False), ("arm", False)])
+def test_parse_user_turn_reads_arm_only_from_the_exact_word(answer, arm):
+    assert parse_user_turn(answer).arm is arm
+
+
+def test_a_hold_after_a_stopped_countdown_leaves_the_draft_unsent(client, connect, world):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        turn_on(v, 1000)
+        v.say_utterance("restart the db")
+        turn = v.say_utterance('autosend="hold"')
+        nothing_is_sent(client, sid, world, 1000)
+    assert of(turn, "autosend_cancel") == [] and of(v.seen, "autosend_cancel")[0]["reason"] == "speech"
+    assert not of(turn, "autosend")
+
+
+def test_the_brake_holds_content_that_looks_like_a_hold_back(client, connect, world):
+    sid, token, _ = new_session(client)
+    with connect(sid, token) as v:
+        turn_on(v)
+        turn = v.say_utterance("ยังไม่ได้ส่งรายงานเมื่อวาน")   # decided: the brake wins over "arm"
+        nothing_is_sent(client, sid, world)
+    assert of(turn, "draft") and not of(turn, "autosend")
+
+
+# One log line for each send, naming what caused it and nothing that was said.
+@pytest.mark.parametrize("cause, words", [("model", ["restart zebra", "ship it"]),
+                                          ("phrase", ["restart zebra ส่งเลย"]),
+                                          ("model+phrase", ["restart zebra", "send it"]),
+                                          ("button", ['autosend="hold"']),
+                                          ("countdown", ["restart zebra"])])
+def test_each_send_logs_its_cause_and_no_text(client, connect, world, caplog, cause, words):
+    caplog.set_level(logging.DEBUG, logger="my_voice")
+    sid, token, _ = new_session(client, target="ship:okapi")
+    with connect(sid, token) as v:
+        turn_on(v)
+        for text in words:
+            v.say_utterance(text)
+        if cause == "button":
+            assert client.post(f"/v1/sessions/{sid}/send", headers=bearer(token)).status_code == 200
+        if not of(v.seen, "sent"):
+            v.until("sent")
+    (call,) = world.calls("deliver")
+    ours = [r.getMessage() for r in caplog.records if r.name.startswith("my_voice")]
+    assert [m for m in ours if m.startswith("sent ")] == [f"sent ref={call['args']['ref']} cause={cause}"]
+    for said in ("zebra", "autosend=", "okapi", "ส่งเลย"):
+        assert not [m for m in ours if said in m]
