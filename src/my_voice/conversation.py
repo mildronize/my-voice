@@ -34,6 +34,9 @@ PURGE_EVERY = 3600
 CONTEXT_TTL = 600
 
 SENT = "ส่งแล้วค่ะ"
+HELD = "ส่งแล้ว รอ crew ว่างอยู่ค่ะ"   # the target keeps the message until it is let in
+# Does a held message count as `awaiting_reply` (hands-free then ignores the mic)?
+HELD_COUNTS_AS_WAITING = True
 NOTHING = "ยังไม่มีข้อความค่ะ"
 SEND_FAILED = "ส่งไม่สำเร็จค่ะ ข้อความยังอยู่นะคะ"
 NO_TEXT = "ปลายทางหยุดหรือว่างอยู่ แต่ไม่มีคำตอบที่อ่านได้ค่ะ"
@@ -195,7 +198,7 @@ class Core:
     def state_message(self, sid) -> dict:
         """Recomputes the state, so it can never drift from the refs and draft it describes."""
         s = self.session(sid)
-        if self.store.pending_refs(sid):
+        if self.store.pending_refs(sid, held=HELD_COUNTS_AS_WAITING):
             state = "awaiting_reply"
         else:
             state = "drafting" if self.draft_text(sid).strip() else "idle"
@@ -612,17 +615,19 @@ class Core:
         ref = f"mv-{uuid.uuid4().hex}"
         version = self.store.mark_sent(sid, ref, s["consumer"], self.clock())
         try:
-            await plugin.deliver(s["target"], text, s["owner"], sid, ref)
+            held = await plugin.deliver(s["target"], text, s["owner"], sid, ref)
         except BaseException as e:
             self.store.unsend(sid, ref)
             if isinstance(e, PluginError):
                 raise ConversationError(502, str(e)) from None
             raise
+        if held:
+            self.store.mark_held(ref)
         log.info("sent ref=%s cause=%s", ref, cause)  # never the text, the draft or the target
         self.store.add_turn(sid, "sent", text, self.clock(), draft_version=version)
         sent = {"ref": ref, "draft_version": version}
         self.publish(sid, {"type": "sent", **sent})
-        await self._notice(sid, SENT)
+        await self._notice(sid, HELD if held else SENT)
         return sent
 
     async def send(self, sid) -> dict:

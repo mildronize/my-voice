@@ -67,7 +67,7 @@ with a human-readable message.
 | tool | arguments | result |
 |---|---|---|
 | `resolve_runner` | `provider, profile?, target, owner` | `{command: [argv...], env: {}, profile_used, tools?: {mcp_config?: object, allowed_tools?: [string], disallowed_tools?: [string]}}` |
-| `deliver` | `target, text, owner, session_id, ref` | `{ref}` (echoes the given ref) |
+| `deliver` | `target, text, owner, session_id, ref` | `{ref, held?}` (echoes the given ref; `held: true` as in section 8) |
 | `context` | `target` | `{system_prompt, boost: [string]}` |
 
 - `target` is `"<ship>:<crew>"`, opaque to my-voice.
@@ -181,8 +181,14 @@ Reply JSON: `{"say": "...", "draft": "...", "send": false, "final": false, "auto
   `voice_gender` (the session's TTS voice, when the engine knows it) so the politeness particle
   matches the voice; a short plain reply is kept almost word for word.
 
+A send the target holds for later (section 8) is delivered as far as this protocol goes: `sent` is
+published and the draft is closed. The spoken notice is "ส่งแล้ว รอ crew ว่างอยู่ค่ะ" in place of
+"ส่งแล้วค่ะ". The reply is spoken when it comes, however late, and the session is not purged while a
+ref has no reply.
+
 A reply that arrives while the user is drafting is appended as turns and never
-changes the draft (D12). State: `awaiting_reply` while any sent ref has no reply.
+changes the draft (D12). State: `awaiting_reply` while any sent ref has no reply. Whether a held
+ref counts is one setting in the server (`HELD_COUNTS_AS_WAITING`); it counts by default.
 A `reply_done` with no text produces a spoken notice that the crew stopped or
 went idle without a readable reply.
 
@@ -231,6 +237,12 @@ ended before the delivered message reached the crew. Fallback `source:"status"`
 when the crew stops, or stays idle for `idle_fallback_secs` with no Stop.
 Watches survive a shipd restart. Delivery retries 3 times.
 `deliver` fails loudly if the crew is not running (no silent inbox-only send).
+
+Held sends: when the crew is in focus mode, shipd keeps the message and answers `held`, also for a
+crew that is not running. `deliver` then returns `{"ref": ..., "held": true}`; otherwise the field is
+absent, and an older plugin never sends it. The reply watch of a held message waits without a time
+limit, with no `status` report, and becomes active when the message is let in or the focus is
+released. Two messages with different refs are both kept, even with the same text.
 
 Fleet UI routes (bearer auth required whenever auth is on, `owner` = verified `sub`):
 - `GET /v1/voice` -> `{enabled, endpoint}`

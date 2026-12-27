@@ -34,7 +34,10 @@ def deliver(target: str, text: str, owner: str, session_id: str, ref: str) -> st
     log("deliver", target=target, text=text, owner=owner, session_id=session_id, ref=ref)
     if (STATE / "deliver-fails").exists():
         raise ToolError("crew is not running")
-    return json.dumps({"ref": ref})
+    answer = {"ref": ref}
+    if (STATE / "deliver-held").exists():   # the JSON value this plugin puts in `held`
+        answer["held"] = json.loads((STATE / "deliver-held").read_text())
+    return json.dumps(answer)
 
 
 @server.tool()

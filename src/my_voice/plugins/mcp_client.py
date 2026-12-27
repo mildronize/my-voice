@@ -71,10 +71,11 @@ class Plugin:
         return Runner(command=command, env={str(k): str(v) for k, v in (d.get("env") or {}).items()},
                       profile_used=d.get("profile_used"), tools=d.get("tools") or None)
 
-    async def deliver(self, target: str, text: str, owner: str, session_id: str, ref: str) -> str:
+    async def deliver(self, target: str, text: str, owner: str, session_id: str, ref: str) -> bool:
+        """True when the target holds the message for later. An older plugin does not say."""
         d = await self._call("deliver", {"target": target, "text": text, "owner": owner,
                                          "session_id": session_id, "ref": ref})
-        return d.get("ref", ref)
+        return d.get("held") is True
 
     async def context(self, target: str) -> Context:
         d = await self._call("context", {"target": target})
