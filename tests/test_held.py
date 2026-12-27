@@ -91,10 +91,10 @@ def test_a_second_draft_can_be_sent_while_the_first_is_held(client, connect, wor
             post_event(client, reply(ref, text))
             replies += drain_reply(v)
             post_event(client, reply(ref, text))        # a second event for a ref says nothing
-        v.say_utterance("thanks")                        # anything more that was queued arrives first
-    assert [r["ref"] for r in of(v.seen, "reply")] == [second, first]
-    spoken = [r["spoken"] for r in of(replies, "reply")]
-    assert [m["text"] for m in of(v.seen, "speech") if m["kind"] == "reply"] == spoken
+        replies += v.say_utterance("thanks")             # anything more that was queued comes with it
+    got = of(replies, "reply")
+    assert [r["ref"] for r in got] == [second, first]
+    assert [m["text"] for m in of(replies, "speech") if m["kind"] == "reply"] == [r["spoken"] for r in got]
     assert [c["args"]["text"] for c in world.calls("deliver")] == ["restart the service", "check the logs"]
 
 
