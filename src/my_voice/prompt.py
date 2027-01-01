@@ -1,4 +1,5 @@
 """operator-voice: what it is told, what it is given each turn, and how its answer is read."""
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -66,6 +67,12 @@ Always answer with exactly one JSON object and nothing else, "say" first:
 {"say": "...", "draft": "...", "send": false, "final": false, "autosend": "hold"}
 "say" is spoken aloud: natural, and short except for a read-back, in the user's language (usually Thai, polite female
 particle ค่ะ; for a target_reply follow "voice_gender"). For a target_reply only "say" is used."""
+
+
+def version() -> str:
+    """Names this prompt: a model conversation started under another one is not resumed, since the model copies
+    its own earlier answers. Without the plugin's fragment, which is empty whenever the plugin fails."""
+    return hashlib.sha256(SYSTEM.encode()).hexdigest()[:16]
 
 
 def system_prompt(fragment: str) -> str:

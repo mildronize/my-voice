@@ -511,12 +511,16 @@ class Core:
             elif with_tools:
                 raise ConversationError(409, "converse needs a plugin for this consumer")
             context = await self.context(sid)
-            agent_id = s["agent_session_id"] or str(uuid.uuid4())
+            agent_id, started = s["agent_session_id"], bool(s["agent_started"])
+            if started and s["agent_prompt"] != prompt.version():
+                agent_id, started = None, False  # only the model's memory is new: draft and turns are ours
+            agent_id = agent_id or str(uuid.uuid4())
             process = ClaudeProcess(command, env, system_prompt=prompt.system_prompt(context.system_prompt),
-                                    session_id=agent_id, resume=bool(s["agent_started"]), tools=tools,
+                                    session_id=agent_id, resume=started, tools=tools,
                                     model=self.config.claude_model, cwd=self.config.data_dir / "claude-cwd")
             await process.start()
-            self.store.update_session(sid, agent_session_id=agent_id, profile_used=profile_used)
+            self.store.update_session(sid, agent_session_id=agent_id, agent_started=int(started),
+                                      agent_prompt=prompt.version(), profile_used=profile_used)
             agent = self._agents[sid] = Agent(process, key, self.clock())
             return agent
 
