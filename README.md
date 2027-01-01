@@ -69,7 +69,7 @@ It saves some memory and is not a limit. Measured on CPU with 3 cores, 100 round
 | no setting | 2.29 GiB | 3.09 s |
 | `MALLOC_ARENA_MAX=2` | 2.09 GiB | 2.96 s |
 
-Memory differs a lot between runs: other runs with no setting were at 2.6 to 3.7 GiB after 100 rounds, so
+Memory differs a lot between runs: other runs with no setting were at 1.9 to 3.7 GiB after 100 rounds, so
 the saving in this one pair says little about its size.
 
 ## Embed
