@@ -160,7 +160,10 @@ Mode behaviour:
   that leaves `talk-through` with a draft is applied once a connection is there to be told. Other changes
   (`converse` or `dictate` to any mode) keep the draft open.
 - `dictate`: each utterance's text is appended to the draft. No LLM, no TTS, no plugin.
-- `talk-through`: operator-voice refines the draft and reads it back; TTS on by default, can be turned off; the user saying "done/send it" yields `final`.
+- `talk-through`: operator-voice refines the draft and reads it back: `say` is the draft as it now reads,
+  spoken naturally, or for a draft over about 200 characters only the part that changed, saying that it is
+  only that part. `converse` keeps a short `say`. TTS on by default, can be turned off; the user saying
+  "done/send it" yields `final`.
 - `converse`: as above, and the user saying "send" (or pressing Send) calls `deliver`. TTS on by default (D19).
 
 ## 7. operator-voice protocol (claude-code driver)
