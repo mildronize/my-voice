@@ -49,6 +49,29 @@ curl -s http://127.0.0.1:8765/v1/health  # {"ok":true,...,"engines_loaded":{"stt
 
 Run exactly one process: sessions are ordered by in-process locks, and each process holds the models.
 
+### Memory
+
+With no setting, the server's memory grows as it speaks. In one run it was still rising at 4.1 GiB after
+about 260 rounds (one round is one spoken sentence and one transcription). Give its container or service a
+**memory limit and a restart policy**.
+
+An optional setting, **off by default**, asks glibc for fewer memory arenas. Set it in the environment the
+server starts with (`docker run -e`, or `Environment=` in a systemd unit):
+
+```bash
+MALLOC_ARENA_MAX=2
+```
+
+It saves some memory and is not a limit. Measured on CPU with 3 cores, 100 rounds, **one run** each:
+
+| | memory after 100 rounds | text to speech, median per sentence |
+|---|---|---|
+| no setting | 2.29 GiB | 3.09 s |
+| `MALLOC_ARENA_MAX=2` | 2.09 GiB | 2.96 s |
+
+Memory differs a lot between runs: other runs with no setting were at 1.9 to 3.7 GiB after 100 rounds, so
+the saving in this one pair says little about its size.
+
 ## Embed
 
 Your backend (which holds the API key; the browser never sees it) opens a session:
