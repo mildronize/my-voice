@@ -171,7 +171,9 @@ Mode behaviour:
 One persistent `claude -p --input-format stream-json --output-format stream-json
 --include-partial-messages --verbose --strict-mcp-config --setting-sources ""
 --system-prompt <base + plugin fragment>` per session; `--session-id` first,
-`--resume` after a restart. `--tools ""` always (no built-ins unless the plugin's
+`--resume` after a restart. A conversation
+started under another text of the base prompt is not resumed (the model would copy its earlier answers):
+the next start is a new one, while the draft, turns and settings stay. `--tools ""` always (no built-ins unless the plugin's
 `allowed_tools` names them), plus `--mcp-config` / `--allowedTools` /
 `--disallowedTools` from `tools`. Environment: my-voice's own minus every `TYP_*`,
 `CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR`, then plus the runner `env`.

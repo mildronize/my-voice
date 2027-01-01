@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS sessions(
   id TEXT PRIMARY KEY, owner TEXT NOT NULL, consumer TEXT NOT NULL, target TEXT NOT NULL,
   mode TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'idle',
   provider TEXT NOT NULL DEFAULT 'claude-code', profile TEXT, alias TEXT, account_id TEXT,
-  agent_session_id TEXT, agent_started INTEGER NOT NULL DEFAULT 0, profile_used TEXT,
+  agent_session_id TEXT, agent_started INTEGER NOT NULL DEFAULT 0, profile_used TEXT, agent_prompt TEXT,
   voice_settings TEXT NOT NULL DEFAULT '{}', stt TEXT NOT NULL DEFAULT '{}',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER,
   UNIQUE(owner, consumer, target));
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS tokens(
 SESSION_PUBLIC = ("id", "owner", "consumer", "target", "mode", "state", "provider", "profile",
                   "alias", "account_id", "created_at", "updated_at")
 SESSION_MUTABLE = {"mode", "state", "profile", "alias", "account_id", "agent_session_id",
-                   "agent_started", "profile_used", "voice_settings", "stt", "expires_at", "updated_at"}
+                   "agent_started", "agent_prompt", "profile_used", "voice_settings", "stt", "expires_at", "updated_at"}
 
 
 class Store:
@@ -51,6 +51,8 @@ class Store:
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        if "agent_prompt" not in [c["name"] for c in self.db.execute("PRAGMA table_info(sessions)")]:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN agent_prompt TEXT")  # a database from before it
 
     def close(self):
         self.db.close()

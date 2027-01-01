@@ -43,6 +43,8 @@ def deliver(target: str, text: str, owner: str, session_id: str, ref: str) -> st
 @server.tool()
 def context(target: str) -> str:
     log("context", target=target)
+    if (STATE / "fail-context").exists():
+        raise ValueError("no context today")
     return json.dumps({"system_prompt": "PLUGIN-FRAGMENT for " + target, "boost": ["เรเว่น"]})
 
 
