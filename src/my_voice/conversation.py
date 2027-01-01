@@ -88,6 +88,8 @@ class Core:
         self._starts: dict[str, int] = defaultdict(int)  # per session: utterances the user has started
         self._readback: dict[str, float] = {}        # per session: loop time when the speech sent ends
         self._replying: dict[str, int] = {}          # per session: replies waiting or being handled
+        self._composing: dict[str, int] = {}         # per session: utterances waiting or being handled
+        self._next_mode: dict[str, str] = {}         # per session: a mode change that is not applied yet
         self._contexts: dict[tuple, tuple[float, Context]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
@@ -145,6 +147,11 @@ class Core:
         if mode == "converse" and consumer.name not in self.plugins:
             raise ConversationError(400, "converse needs a plugin for this consumer")
         now = self.clock()
+        # Leaving talk-through closes the draft, and somebody has to be there to be told what it was: the mode
+        # given here is applied when a connection is.
+        held = self.store.find_session(owner, consumer.name, target)
+        if held and mode and self._closes_draft(held["id"], mode):
+            self._next_mode[held["id"]], mode = mode, None
         session = self.store.open_session(owner=owner, consumer=consumer.name, target=target, mode=mode,
                                           provider=provider, profile=profile, alias=alias,
                                           account_id=account_id, now=now)
@@ -389,6 +396,37 @@ class Core:
             raise ConversationError(400, f"unknown mode {mode!r}")
         if mode == "converse" and s["consumer"] not in self.plugins:
             raise ConversationError(409, "converse needs a plugin for this consumer")
+        if sid in self._next_mode:  # a change is waiting for a turn: the latest choice is the one applied
+            self._next_mode[sid] = mode
+        elif self._composing.get(sid) and s["mode"] == "talk-through" and mode != "talk-through":
+            # a turn under way writes the draft when it ends: closing it now would let that reopen it
+            self._next_mode[sid] = mode
+            self.spawn(self._change_after_turns(sid))
+        else:
+            self._change_mode(sid, mode)
+
+    def _closes_draft(self, sid, mode: str) -> bool:
+        """A draft made in talk-through does not go on into another mode, where it would be sent unseen."""
+        return self.session(sid)["mode"] == "talk-through" and mode != "talk-through" \
+            and bool(self.draft_text(sid).strip())
+
+    def connected(self, sid):
+        """A connection can now be told what a waiting mode change closes."""
+        if sid in self._next_mode:
+            self.spawn(self._change_after_turns(sid))
+
+    async def _change_after_turns(self, sid):
+        async with self._locks[sid]:  # first come, first served: behind every utterance already waiting
+            self.apply_next_mode(sid)
+
+    def apply_next_mode(self, sid):
+        mode = self._next_mode.pop(sid, None)
+        if mode:
+            self._change_mode(sid, mode)
+
+    def _change_mode(self, sid, mode: str):
+        if self._closes_draft(sid, mode):
+            self._finalize(sid)  # `final` before `state`: the host puts the words in its box
         self.store.update_session(sid, mode=mode, updated_at=int(self.clock()))
         if mode != "converse":
             self.cancel_autosend(sid, "tap")
@@ -524,6 +562,15 @@ class Core:
     async def utterance(self, sid, text: str):
         """One finished utterance. `state` is always the last message of the turn."""
         started = self._starts[sid]  # read before waiting: a later start supersedes this turn
+        self._composing[sid] = self._composing.get(sid, 0) + 1
+        try:
+            await self._turn(sid, text, started)
+        finally:
+            self._composing[sid] -= 1
+            if not self._composing[sid]:
+                del self._composing[sid]
+
+    async def _turn(self, sid, text: str, started: int):
         async with self._locks[sid]:
             try:
                 await self._utterance(sid, text.strip(), started)

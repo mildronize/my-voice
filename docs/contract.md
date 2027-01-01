@@ -154,6 +154,11 @@ Server -> client:
 - `error {message}`
 
 Mode behaviour:
+- A draft made in `talk-through` does not go on into another mode, where it would be sent without having been
+  shown: leaving `talk-through` with a draft closes it as `final` does, and `final {text}` comes before the new
+  `state`. If a turn is under way, the change happens when it has ended. A `mode` given to `POST /v1/sessions`
+  that leaves `talk-through` with a draft is applied once a connection is there to be told. Other changes
+  (`converse` or `dictate` to any mode) keep the draft open.
 - `dictate`: each utterance's text is appended to the draft. No LLM, no TTS, no plugin.
 - `talk-through`: operator-voice refines the draft and reads it back; TTS on by default, can be turned off; the user saying "done/send it" yields `final`.
 - `converse`: as above, and the user saying "send" (or pressing Send) calls `deliver`. TTS on by default (D19).
@@ -343,7 +348,7 @@ All return at once (`voices()` returns a promise). A refused call raises `voice-
 | `voice-status` | `{state, ...}` (11.4) | every change of status |
 | `voice-partial` | `{text}` | live STT words |
 | `voice-user-final` | `{text}` | the utterance's final text |
-| `voice-draft` | `{version, text}` | the draft changed |
+| `voice-draft` | `{version, text}` | the draft changed, and again when the mode becomes `converse` (also on a new connection) with a draft open, so that nothing is sent that the host has not shown |
 | `draft-final` | `{text}` | unchanged (section 8) |
 | `voice-autosend` | `{in_ms, draft_version}` | a countdown to sending the draft started (11.5) |
 | `voice-autosend-cancel` | `{reason}` | it stopped without sending: `speech`, `draft`, `tap` |

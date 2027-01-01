@@ -80,6 +80,8 @@ export class MyVoiceWidget extends HTMLElement {
   private picked: string | null = null; // the mode the user chose here, over the attribute
   private micGeneration = 0;
   private reportedMode: string | null = null; // the last voice-mode raised, reset on each ready
+  private reportedFor: string | null = null;  // ...and its mode
+  private draft: { version: number; text: string } | null = null; // the open draft, if the server has one
 
   constructor() {
     super();
@@ -291,10 +293,11 @@ export class MyVoiceWidget extends HTMLElement {
     switch (m.type) {
       case "ready": {
         if (this.blocked && CONNECTION.has(this.blocked.code)) this.blocked = null;
-        this.reportedMode = null; // the first state after this one is reported
+        this.reportedMode = this.reportedFor = null; // the first state after this one is reported
         this.showMode(m.session.mode);
         this.stored = m.session.voice_settings ?? {};
         this.text(".draft", m.draft?.text ?? "");
+        this.draft = m.draft?.text ? { version: m.draft.version, text: m.draft.text } : null;
         this.el(".log").replaceChildren();
         for (const t of m.turns ?? []) this.history(t);
         const wanted = this.picked ?? this.getAttribute("mode");
@@ -320,6 +323,7 @@ export class MyVoiceWidget extends HTMLElement {
         break;
       case "draft":
         this.text(".draft", m.text);
+        this.draft = m.text ? { version: m.version, text: m.text } : null;
         this.emit("voice-draft", { version: m.version, text: m.text });
         break;
       case "say":
@@ -351,7 +355,11 @@ export class MyVoiceWidget extends HTMLElement {
         const reported = { mode: m.mode, profile_used: m.profile_used ?? null };
         if (JSON.stringify(reported) !== this.reportedMode) {
           this.reportedMode = JSON.stringify(reported);
+          const entered = m.mode === "converse" && this.reportedFor !== "converse";
+          this.reportedFor = m.mode;
           this.emit("voice-mode", reported);
+          // A draft from before would be sent with the next sentence: the host has to show it.
+          if (entered && this.draft) this.emit("voice-draft", { ...this.draft });
         }
         this.text(".status", STATES[m.state] ?? m.state);
         this.text(".profile", m.profile_used ? `profile: ${m.profile_used}` : "");
@@ -370,6 +378,7 @@ export class MyVoiceWidget extends HTMLElement {
         this.emit("voice-autosend-cancel", { reason: m.reason });
         break;
       case "sent":
+        this.draft = null;
         this.text(".draft", "");
         this.line("notice", "✓ sent");
         this.waitDismissed = false;
@@ -377,6 +386,7 @@ export class MyVoiceWidget extends HTMLElement {
         this.emit("voice-sent", { ref: m.ref, draft_version: m.draft_version });
         break;
       case "final":
+        this.draft = null;
         this.text(".draft", "");
         this.emit("draft-final", { text: m.text });
         break;

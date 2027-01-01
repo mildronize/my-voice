@@ -95,6 +95,9 @@ class Store:
             return sid
         return self.get_session(self._tx(tx))
 
+    def find_session(self, owner, consumer, target) -> dict | None:
+        return self._one("SELECT * FROM sessions WHERE owner=? AND consumer=? AND target=?", owner, consumer, target)
+
     def get_session(self, sid) -> dict | None:
         row = self._one("SELECT * FROM sessions WHERE id=?", sid)
         if row:
