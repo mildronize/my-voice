@@ -38,6 +38,7 @@ async def stream(ws: WebSocket, core: Core, sid: str):
     queue.put_nowait(core.state_message(sid))
     queue.put_nowait(core.settings_message(sid, saved=False))
     queue.put_nowait(core.owner_message(sid, queue))
+    core.connected(sid)
     sender = asyncio.create_task(_send(ws, queue))
     try:
         await _receive(ws, core, sid, queue)

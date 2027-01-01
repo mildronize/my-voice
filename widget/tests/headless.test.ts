@@ -471,3 +471,56 @@ describe("auto-send", () => {
     expect(of("voice-autosend-cancel")).toEqual([{ reason: "tap" }]);
   });
 });
+
+describe("a draft from an earlier connection", () => {
+  function open(mode: string, draft: string | null = "from before") {
+    mount();
+    const ws = FakeSocket.all[0];
+    ws.open();
+    ws.push({ type: "ready", session: { id: "s1", mode, voice_settings: {} },
+              draft: draft === null ? null : { version: 3, text: draft }, turns: [] });
+    ws.push({ type: "state", state: "drafting", mode, profile_used: null });
+    return ws;
+  }
+  const state = (ws: FakeSocket, mode: string) => ws.push({ type: "state", state: "drafting", mode, profile_used: null });
+
+  it("is shown at once in converse", () => {
+    open("converse");
+    expect(of("voice-draft")).toEqual([{ version: 3, text: "from before" }]);
+  });
+
+  it("is shown after the mode is known, so that a host knows which mode it belongs to", () => {
+    open("converse");
+    const names = events.map(([n]) => n);
+    expect(names.indexOf("voice-mode")).toBeLessThan(names.indexOf("voice-draft"));
+  });
+
+  it("is not raised outside converse: dictate's is taken into the box by the host", () => {
+    open("talk-through");
+    expect(of("voice-draft")).toEqual([]);
+  });
+
+  it("is shown when the mode becomes converse", () => {
+    const ws = open("dictate");
+    state(ws, "converse");
+    expect(of("voice-draft")).toEqual([{ version: 3, text: "from before" }]);
+  });
+
+  it("is not shown again by later states", () => {
+    const ws = open("converse");
+    state(ws, "converse");
+    expect(of("voice-draft")).toHaveLength(1);
+  });
+
+  it.each(["final", "sent"])("is forgotten once it is %s", (type) => {
+    const ws = open("dictate");
+    ws.push(type === "final" ? { type, text: "from before" } : { type, ref: "r", draft_version: 3 });
+    state(ws, "converse");
+    expect(of("voice-draft")).toEqual([]);
+  });
+
+  it("is not raised when there is none", () => {
+    open("converse", null);
+    expect(of("voice-draft")).toEqual([]);
+  });
+});
